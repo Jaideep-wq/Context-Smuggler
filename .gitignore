@@ -1,0 +1,22 @@
+.env
+.venv/
+.uv-cache/
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+dist/
+build/
+.idea/
+.vscode/
+*.log
+
+# Never commit local Google credentials or service-account keys.
+client_secret*.json
+credentials*.json
+service-account*.json
+token*.json
