@@ -1,0 +1,52 @@
+flowchart LR
+    subgraph UserBoundary["User and browser trust boundary"]
+        GC["Google Calendar interface"]
+        Browser["Authenticated private briefing page"]
+    end
+
+    subgraph AppBoundary["Context Smuggler on Google Cloud"]
+        Web["FastAPI web application"]
+        Reconciler["Deterministic event reconciler"]
+        Worker["Deterministic briefing workflow"]
+        Agent["One Google ADK agent"]
+        Validator["Citation and safety validator"]
+        Publisher["Guarded Calendar description publisher"]
+        Store["Firestore"]
+        Queue["Cloud Tasks"]
+        Timer["Cloud Scheduler"]
+        Secrets["Secret Manager"]
+    end
+
+    subgraph GoogleBoundary["Connected Google services"]
+        CalendarAPI["Google Calendar API"]
+        GmailAPI["Gmail API"]
+        DriveAPI["Google Drive API"]
+        Gemini["Gemini 3.5 Flash on Vertex AI"]
+    end
+
+    Timer --> Reconciler
+    Reconciler --> CalendarAPI
+    Reconciler --> Store
+    Reconciler --> Queue
+    Queue --> Worker
+    Worker --> CalendarAPI
+    Worker --> GmailAPI
+    Worker --> DriveAPI
+    Worker --> Agent
+    Agent --> Gemini
+    Agent --> Validator
+    Validator --> Store
+    Validator --> Publisher
+    Publisher --> CalendarAPI
+    GC --> CalendarAPI
+    GC --> Browser
+    Browser --> Web
+    Web --> Store
+    Web --> Secrets
+
+    classDef deterministic fill:#d9edf7,stroke:#31708f,color:#111;
+    classDef model fill:#fce8d5,stroke:#b35c00,color:#111;
+    classDef external fill:#eeeeee,stroke:#666666,color:#111;
+    class Reconciler,Worker,Validator,Publisher deterministic;
+    class Agent,Gemini model;
+    class GC,CalendarAPI,GmailAPI,DriveAPI external;

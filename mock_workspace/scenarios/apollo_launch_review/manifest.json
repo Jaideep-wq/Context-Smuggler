@@ -1,0 +1,93 @@
+{
+  "schema_version": 1,
+  "scenario_id": "apollo_launch_review",
+  "label": "Apollo Launch Review",
+  "synthetic": true,
+  "clock": {
+    "now": "2026-08-19T08:00:00Z",
+    "timezone": "Asia/Kolkata"
+  },
+  "primary_event": {
+    "calendar_id": "synthetic-owner@example.test",
+    "event_id": "evt_apollo_20260819T090000Z",
+    "title": "Apollo Launch Review",
+    "description": "Review launch readiness and resolve the remaining budget question.",
+    "start_at": "2026-08-19T09:00:00Z",
+    "end_at": "2026-08-19T09:45:00Z",
+    "organizer": "synthetic-owner@example.test",
+    "attendees": [
+      "synthetic-owner@example.test",
+      "maya@example.test",
+      "leo@example.test"
+    ],
+    "recurring_event_id": "series_apollo_launch",
+    "source_url": "https://calendar.google.com/calendar/event?eid=synthetic-apollo"
+  },
+  "calendar_history": [
+    {
+      "evidence_id": "cal_previous_review",
+      "title": "Apollo Launch Review — previous instance",
+      "occurred_at": "2026-08-12T09:00:00Z",
+      "summary": "The team agreed to use a phased rollout, pending a final budget decision."
+    }
+  ],
+  "gmail": [
+    {
+      "evidence_id": "gmail_rollout_decision",
+      "thread_id": "thread_apollo_rollout",
+      "subject": "Re: Apollo rollout approach",
+      "occurred_at": "2026-08-13T14:20:00Z",
+      "summary": "Maya confirmed the phased rollout decision.",
+      "source_url": "https://mail.google.com/mail/u/0/#inbox/synthetic-thread-apollo"
+    },
+    {
+      "evidence_id": "gmail_budget_question",
+      "thread_id": "thread_apollo_budget",
+      "subject": "Apollo launch budget",
+      "occurred_at": "2026-08-18T10:10:00Z",
+      "summary": "Leo asked whether the additional support budget has been approved.",
+      "source_url": "https://mail.google.com/mail/u/0/#inbox/synthetic-thread-budget"
+    }
+  ],
+  "drive": [
+    {
+      "evidence_id": "drive_launch_brief_v3",
+      "file_id": "file_apollo_launch_brief_v3",
+      "name": "Apollo Launch Brief v3",
+      "revision": "3",
+      "modified_at": "2026-08-18T16:00:00Z",
+      "summary": "Current launch plan with phased rollout and support coverage requirements.",
+      "source_url": "https://drive.google.com/open?id=synthetic-apollo-v3"
+    },
+    {
+      "evidence_id": "drive_launch_brief_v2",
+      "file_id": "file_apollo_launch_brief_v2",
+      "name": "Apollo Launch Brief v2",
+      "revision": "2",
+      "modified_at": "2026-08-10T11:00:00Z",
+      "summary": "Superseded launch plan.",
+      "superseded_by": "drive_launch_brief_v3",
+      "source_url": "https://drive.google.com/open?id=synthetic-apollo-v2"
+    }
+  ],
+  "expected": {
+    "briefing_type": "MEETING_BRIEF",
+    "required_evidence_ids": [
+      "cal_previous_review",
+      "gmail_rollout_decision",
+      "gmail_budget_question",
+      "drive_launch_brief_v3"
+    ],
+    "excluded_evidence_ids": ["drive_launch_brief_v2"],
+    "required_topics": [
+      "phased rollout decision",
+      "support budget question",
+      "current launch brief"
+    ],
+    "calendar_update": {
+      "managed_block_count": 1,
+      "preserve_existing_description": true,
+      "change_other_event_fields": false
+    }
+  }
+}
