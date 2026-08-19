@@ -11,6 +11,15 @@ class EventStatus(StrEnum):
     CANCELLED = "cancelled"
 
 
+class EventType(StrEnum):
+    DEFAULT = "default"
+    BIRTHDAY = "birthday"
+    FOCUS_TIME = "focusTime"
+    FROM_GMAIL = "fromGmail"
+    OUT_OF_OFFICE = "outOfOffice"
+    WORKING_LOCATION = "workingLocation"
+
+
 class ResponseStatus(StrEnum):
     ACCEPTED = "accepted"
     DECLINED = "declined"
@@ -50,10 +59,21 @@ class CalendarEvent:
     description: str = ""
     attendees: tuple[Attendee, ...] = ()
     status: EventStatus = EventStatus.CONFIRMED
+    event_type: EventType = EventType.DEFAULT
+    self_response_status: ResponseStatus = ResponseStatus.ACCEPTED
+    is_all_day: bool = False
+    visibility: str = "default"
     recurring_event_id: str | None = None
     original_start_at: datetime | None = None
     etag: str | None = None
     attachments: tuple[str, ...] = ()
+
+    @property
+    def instance_key(self) -> str:
+        """Return a stable key for one occurrence of a recurring event."""
+
+        occurrence = self.original_start_at or self.start_at
+        return f"{self.calendar_id}:{self.event_id}:{occurrence.isoformat()}"
 
 
 @dataclass(frozen=True, slots=True)

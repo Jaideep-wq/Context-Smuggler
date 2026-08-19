@@ -1,7 +1,6 @@
 """Composition metadata for the synthetic workspace.
 
-Provider behavior is intentionally added in Milestone 2. Milestone 1 only proves
-that mock mode is selected without importing Google clients or requiring secrets.
+The provider-shaped workspace stays local and credential-free for demonstrations and tests.
 """
 
 from dataclasses import dataclass

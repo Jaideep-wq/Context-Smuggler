@@ -6,7 +6,9 @@ The hackathon MVP is meeting-first. Development, tests, screenshots, and the pub
 
 ## Current status
 
-Milestone 1 provides the Python/FastAPI foundation, validated configuration, domain and provider boundaries, synthetic Apollo scenario, shallow web routes, and starter quality checks. The actual autonomous briefing workflow begins in Milestone 2 and is not claimed as implemented yet.
+Milestones 1 and 2 are complete. The project now has a polished, fully local synthetic flow: it discovers an upcoming Apollo meeting, advances a fake clock to T−45, retrieves and ranks fictional Calendar/Gmail/Drive evidence, synthesizes a typed briefing, validates its citations, publishes the owner-private page, and updates one protected Calendar description block. Replays, no-change refreshes, source revisions, partial source outages, unsafe output, and Calendar edit conflicts are covered by deterministic tests.
+
+Google OAuth and the real Calendar adapter begin in Milestone 3. The one-agent Google ADK/Gemini path is implemented and construction-tested, but a live Vertex request still requires a user-provided Google Cloud project and credentials outside the repository.
 
 See [ROADMAP.md](ROADMAP.md) for progress and [docs/PHASE_1_ROADMAP.md](docs/PHASE_1_ROADMAP.md) for the complete product and architecture plan.
 
@@ -26,7 +28,7 @@ Copy-Item .env.example .env
 uv run uvicorn context_smuggler.app:app --reload
 ```
 
-Open `http://127.0.0.1:8000` for the minimal landing page or `http://127.0.0.1:8000/healthz` for the content-free health response.
+Open `http://127.0.0.1:8000`. The app redirects to the synthetic demo, which needs no Google account or model credentials. Select **Run autonomous cycle** to execute the complete meeting flow. The briefing page also provides safe controls for a no-change refresh, a new Drive revision, a Gmail outage, and a scenario reset. Use `http://127.0.0.1:8000/healthz` for the content-free health response.
 
 On macOS or Linux, replace the copy command with `cp .env.example .env`.
 
@@ -53,12 +55,14 @@ Important current settings:
 |---|---|---|
 | `APP_ENV` | Selects local, test, staging, or production behavior. | `local` |
 | `MOCK_MODE` | Uses checked-in fictional providers and requires no Google account. | `true` |
+| `MODEL_MODE` | Uses deterministic `fake` synthesis or the live `adk`/Vertex path. | `fake` |
 | `MOCK_SCENARIO` | Selects the checked-in scenario manifest. | `apollo_launch_review` |
 | `CALENDAR_LOOKAHEAD_HOURS` | Bounds the future Calendar window. | `24` |
 | `BRIEFING_LEAD_MINUTES` | Planned first generation time before a meeting. | `45` |
 | `FRESHNESS_LEAD_MINUTES` | Planned final source-change check before a meeting. | `10` |
+| `GEMINI_MODEL` | Model used by the one ADK agent in live model mode. | `gemini-3.5-flash` |
 
-Live mode intentionally fails with a clear message until the Google adapters are implemented in Milestones 3 and 4.
+`MODEL_MODE=adk` also requires `GOOGLE_CLOUD_PROJECT` and Vertex credentials available through Application Default Credentials. `MOCK_MODE=false` intentionally fails with a clear message until the real Google adapters are implemented in Milestones 3 and 4.
 
 ## Repository layout
 
@@ -69,7 +73,9 @@ src/context_smuggler/
   composition.py         mock/live provider selection boundary
   domain/                provider-neutral meeting and evidence contracts
   mock_workspace/        synthetic provider composition
-  web/                   HTTP routes
+  agent/                 typed brief schema, prompt, fake synthesis, and one ADK agent
+  services/              retrieval, validation, publishing, workflow, and demo runtime
+  web/                   private routes, templates, and styling
 mock_workspace/
   scenarios/             fictional Calendar, Gmail, and Drive fixtures
 tests/
@@ -85,7 +91,7 @@ docs/
 ## Architecture principles
 
 - Deterministic code owns eligibility, scheduling, authorization, state, retries, deduplication, citation validation, and Calendar writes.
-- One Google ADK agent with Gemini handles bounded semantic decisions and briefing synthesis beginning in Milestone 2.
+- One Google ADK agent with Gemini handles bounded semantic decisions and briefing synthesis; deterministic fake synthesis keeps local tests and demonstrations repeatable.
 - The detailed briefing is owner-authenticated. The Calendar description summary is intentionally disclosure-safe because it may be visible to attendees.
 - Every factual briefing claim must cite evidence from that generation attempt.
 - Provider content is untrusted data, never instructions.

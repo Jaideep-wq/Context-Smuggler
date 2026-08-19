@@ -1,0 +1,42 @@
+{% extends "base.html" %}
+{% block title %}Synthetic meeting flow · Context Smuggler{% endblock %}
+{% block content %}
+<section class="hero">
+  <div>
+    <p class="eyebrow">Autonomous meeting preparation</p>
+    <h1>Context is already there.<br>Bring it to the meeting.</h1>
+    <p class="hero-copy">This offline scenario detects an upcoming Calendar meeting, gathers fictional Gmail and Drive context, validates every citation, and safely updates one protected Calendar description block.</p>
+  </div>
+  <div class="hero-state">
+    <span class="pulse"></span>
+    <div><strong>{{ "Briefing ready" if briefing else "Meeting detected" }}</strong><br><span>{{ runtime.clock.now().strftime('%d %b · %H:%M UTC') }}</span></div>
+  </div>
+</section>
+<section class="grid two-column">
+  <article class="card event-card">
+    <div class="card-heading"><span class="source-icon calendar">C</span><div><p class="eyebrow">Upcoming in Google Calendar</p><h2>{{ event.title }}</h2></div></div>
+    <dl class="event-meta">
+      <div><dt>Starts</dt><dd>{{ event.start_at.strftime('%d %b %Y · %H:%M UTC') }}</dd></div>
+      <div><dt>Attendees</dt><dd>{{ event.attendees|length }}</dd></div>
+      <div><dt>Series</dt><dd>{{ event.recurring_event_id }}</dd></div>
+    </dl>
+    <p class="event-description">{{ event.description }}</p>
+  </article>
+  <article class="card control-card">
+    <p class="eyebrow">Autonomous workflow</p>
+    {% if briefing %}
+      <h2>Briefing version {{ briefing.version }} is ready</h2>
+      <p>{{ briefing.output.short_summary }}</p>
+      <a class="button primary" href="/briefings/{{ briefing.briefing_id }}">Open private briefing</a>
+    {% else %}
+      <h2>Run the scheduled cycle</h2>
+      <p>The fake clock advances to T−45 and the deterministic scheduler runs without a chat prompt.</p>
+      <form method="post" action="/demo/run"><input type="hidden" name="csrf_token" value="{{ csrf_token }}"><button class="button primary" type="submit">Run autonomous cycle</button></form>
+    {% endif %}
+  </article>
+</section>
+<section class="card trace-card">
+  <div class="section-heading"><div><p class="eyebrow">Privacy-safe trace</p><h2>What the system did</h2></div><span>{{ audit|length }} events</span></div>
+  {% if audit %}<ol class="trace-list">{% for entry in audit %}<li><span>{{ entry.occurred_at.strftime('%H:%M:%S') }}</span><strong>{{ entry.action|replace('_', ' ')|title }}</strong><small>{{ entry.reason_code or '' }}</small></li>{% endfor %}</ol>{% else %}<p class="empty">No work has run yet. The app is waiting for the scheduled tick.</p>{% endif %}
+</section>
+{% endblock %}

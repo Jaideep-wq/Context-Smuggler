@@ -1,0 +1,13 @@
+{% extends "base.html" %}
+{% block title %}{{ evidence.title }} · Synthetic source{% endblock %}
+{% block content %}
+<article class="card source-page">
+  <a class="back-link" href="/briefings/{{ briefing.briefing_id }}">← Back to briefing</a>
+  <p class="eyebrow">Synthetic {{ evidence.source.value }} evidence</p>
+  <h1>{{ evidence.title }}</h1>
+  <p class="source-date">{{ evidence.occurred_at.strftime('%d %B %Y · %H:%M UTC') }} · Evidence ID {{ evidence.evidence_id }}</p>
+  <div class="source-excerpt">{{ evidence.excerpt }}</div>
+  <p><a class="button secondary" href="{{ evidence.source_url }}" target="_blank" rel="noopener noreferrer">Open original Google source</a></p>
+  <p class="fine-print">This is fictional provider-shaped data. In live mode, the citation resolves to the authorized Google source URL.</p>
+</article>
+{% endblock %}

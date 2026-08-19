@@ -1,0 +1,38 @@
+{% extends "base.html" %}
+{% macro claims(title, items) %}
+  <section class="brief-section">
+    <h2>{{ title }}</h2>
+    {% if items %}<ul class="claim-list">{% for claim in items %}<li><p>{{ claim.text }}</p><div class="citation-row"><span class="confidence {{ claim.confidence.value }}">{{ claim.confidence.value }} confidence</span>{% for evidence_id in claim.evidence_ids %}{% set citation = citation_lookup[evidence_id] %}<a class="citation" href="/sources/{{ evidence_id }}">{{ citation.source.value|title }} · {{ citation.title }}</a>{% endfor %}</div></li>{% endfor %}</ul>{% else %}<p class="empty">No supported context found.</p>{% endif %}
+  </section>
+{% endmacro %}
+{% block title %}{{ briefing.output.title }} · Context Smuggler{% endblock %}
+{% block content %}
+<section class="brief-header">
+  <div><p class="eyebrow">Private meeting briefing · Version {{ briefing.version }}</p><h1>{{ briefing.output.title }}</h1><p>{{ event.start_at.strftime('%A, %d %B · %H:%M UTC') }} · {{ event.attendees|length }} attendees</p></div>
+  <div class="status-stack"><span class="badge badge-ready">{{ "Partially complete" if briefing.missing_sources else "Ready" }}</span><span>Generated {{ briefing.generated_at.strftime('%H:%M UTC') }}</span></div>
+</section>
+{% if briefing.missing_sources %}<aside class="notice warning"><strong>Some context is unavailable.</strong> Missing: {{ briefing.missing_sources|map(attribute='value')|join(', ') }}. The briefing only uses sources that were successfully retrieved.</aside>{% endif %}
+<div class="brief-layout">
+  <article class="card brief-main">
+    {{ claims("Why this meeting is happening", briefing.output.why) }}
+    {{ claims("Who is attending", briefing.output.attendees) }}
+    {{ claims("Relevant history", briefing.output.history) }}
+    {{ claims("Previous decisions", briefing.output.decisions) }}
+    {{ claims("Open questions", briefing.output.open_questions) }}
+    {{ claims("Commitments", briefing.output.commitments) }}
+    {{ claims("Relevant documents and conversations", briefing.output.relevant_materials) }}
+    {{ claims("Suggested talking points", briefing.output.talking_points) }}
+    {% if briefing.output.uncertainties %}<section class="brief-section"><h2>Uncertainty</h2><ul>{% for item in briefing.output.uncertainties %}<li>{{ item }}</li>{% endfor %}</ul></section>{% endif %}
+  </article>
+  <aside class="brief-sidebar">
+    <section class="card"><p class="eyebrow">Calendar description block</p><h2>Disclosure-safe summary</h2><pre class="calendar-preview">{{ briefing.calendar_description }}</pre><p class="fine-print">This short block may be visible to attendees. Detailed evidence remains on this owner-only page.</p></section>
+    <section class="card"><p class="eyebrow">Source coverage</p><div class="coverage">{% for source in briefing.output.source_coverage %}<span>{{ source.value|title }}</span>{% endfor %}</div><p>{{ briefing.citations|length }} validated citations</p></section>
+    <section class="card controls"><p class="eyebrow">Demo controls</p>
+      <form method="post" action="/events/{{ event.event_id }}/refresh"><input type="hidden" name="csrf_token" value="{{ csrf_token }}"><button class="button secondary" type="submit">Refresh (no changes)</button></form>
+      <form method="post" action="/demo/source-change"><input type="hidden" name="csrf_token" value="{{ csrf_token }}"><button class="button secondary" type="submit">Simulate Drive update</button></form>
+      <form method="post" action="/demo/gmail-outage"><input type="hidden" name="csrf_token" value="{{ csrf_token }}"><button class="button secondary" type="submit">Simulate Gmail outage</button></form>
+      <form method="post" action="/demo/reset"><input type="hidden" name="csrf_token" value="{{ csrf_token }}"><button class="button ghost" type="submit">Reset scenario</button></form>
+    </section>
+  </aside>
+</div>
+{% endblock %}

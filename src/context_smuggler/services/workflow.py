@@ -1,0 +1,285 @@
+"""Autonomous, idempotent synthetic meeting briefing workflow."""
+
+from __future__ import annotations
+
+import hashlib
+from datetime import datetime, timedelta
+
+from context_smuggler.agent.synthesis import Synthesizer
+from context_smuggler.domain.calendar_block import MalformedManagedBlock
+from context_smuggler.domain.eligibility import classify_event
+from context_smuggler.domain.models import CalendarEvent
+from context_smuggler.domain.records import (
+    AuditEntry,
+    BriefingJob,
+    BriefingRecord,
+    JobTrigger,
+    PublicationStatus,
+)
+from context_smuggler.domain.state import TERMINAL_STATES, JobState
+from context_smuggler.mock_workspace.clock import FakeClock
+from context_smuggler.mock_workspace.queue import FakeTaskQueue, ScheduledTask
+from context_smuggler.mock_workspace.repository import InMemoryRepository
+from context_smuggler.mock_workspace.scenario import SyntheticWorkspace
+from context_smuggler.services.publisher import ManagedBlockPublisher, PublicationConflict
+from context_smuggler.services.retrieval import RetrievalResult, Retriever
+from context_smuggler.services.validation import validate_and_resolve_citations
+
+
+class BriefingWorkflow:
+    def __init__(
+        self,
+        *,
+        owner_id: str,
+        base_url: str,
+        briefing_lead_minutes: int,
+        lookahead_hours: int,
+        workspace: SyntheticWorkspace,
+        clock: FakeClock,
+        queue: FakeTaskQueue,
+        repository: InMemoryRepository,
+        synthesizer: Synthesizer,
+    ) -> None:
+        self.owner_id = owner_id
+        self.base_url = base_url.rstrip("/")
+        self.briefing_lead_minutes = briefing_lead_minutes
+        self.lookahead_hours = lookahead_hours
+        self.workspace = workspace
+        self.clock = clock
+        self.queue = queue
+        self.repository = repository
+        self.synthesizer = synthesizer
+        self.retriever = Retriever(workspace)
+        self.publisher = ManagedBlockPublisher(workspace)
+
+    async def reconcile(self) -> tuple[BriefingJob, ...]:
+        now = self.clock.now()
+        events = await self.workspace.list_events(
+            starts_after=now,
+            starts_before=now + timedelta(hours=self.lookahead_hours),
+        )
+        discovered: list[BriefingJob] = []
+        for event in events:
+            decision = classify_event(event)
+            key = f"{self.owner_id}|{event.instance_key}|initial"
+            job = self._job(
+                event=event,
+                idempotency_key=key,
+                trigger=JobTrigger.INITIAL,
+                source_fingerprint="pending",
+                due_at=max(now, event.start_at - timedelta(minutes=self.briefing_lead_minutes)),
+            )
+            job.eligibility_reason = decision.reason
+            stored, created = self.repository.add_job(job)
+            discovered.append(stored)
+            if not created:
+                continue
+            self.repository.audit(
+                AuditEntry(
+                    occurred_at=now,
+                    action="event_discovered",
+                    job_id=stored.job_id,
+                    event_id=event.event_id,
+                    reason_code=decision.reason.value,
+                )
+            )
+            if not decision.eligible:
+                stored.transition(JobState.SKIPPED)
+                continue
+            stored.transition(JobState.SCHEDULED)
+            self.queue.enqueue(
+                ScheduledTask(
+                    task_id=stored.idempotency_key, job_id=stored.job_id, due_at=stored.due_at
+                )
+            )
+        return tuple(discovered)
+
+    async def run_due(self) -> tuple[BriefingRecord, ...]:
+        briefings: list[BriefingRecord] = []
+        for task in self.queue.pop_due(self.clock.now()):
+            briefing = await self.run_job(task.job_id)
+            if briefing is not None:
+                briefings.append(briefing)
+        return tuple(briefings)
+
+    async def run_job(self, job_id: str) -> BriefingRecord | None:
+        job = self.repository.get_job(job_id)
+        if job.state in TERMINAL_STATES:
+            return self.repository.current_briefing(job.event_instance_key)
+        event = self.workspace.event
+        decision = classify_event(event)
+        if not decision.eligible:
+            job.transition(JobState.CANCELLED)
+            return None
+
+        job.attempt_count += 1
+        job.transition(JobState.RETRIEVING)
+        try:
+            retrieval = await self.retriever.retrieve(event)
+            job.source_fingerprint = retrieval.fingerprint
+            job.missing_sources = retrieval.missing_sources
+            previous = self.repository.current_briefing(event.instance_key)
+            if previous and previous.source_fingerprint == retrieval.fingerprint:
+                job.transition(JobState.READY)
+                self.repository.audit(
+                    AuditEntry(
+                        occurred_at=self.clock.now(),
+                        action="refresh_no_change",
+                        job_id=job.job_id,
+                        event_id=event.event_id,
+                    )
+                )
+                return previous
+
+            job.transition(JobState.SYNTHESIZING)
+            output = await self.synthesizer.synthesize(
+                event=event,
+                retrieval=retrieval,
+                job_id=job.job_id,
+            )
+            citations = validate_and_resolve_citations(output, retrieval.evidence)
+            version = self.repository.next_version(event.instance_key)
+            briefing_id = self._briefing_id(event, retrieval, version)
+            publication_status = PublicationStatus.NOT_ATTEMPTED
+            calendar_description = event.description
+            try:
+                publication = self.publisher.publish(
+                    event=event,
+                    output=output,
+                    briefing_url=f"{self.base_url}/briefings/{briefing_id}",
+                    generated_at=self.clock.now(),
+                    expected_previous_description=(
+                        previous.calendar_description if previous is not None else None
+                    ),
+                )
+                publication_status = publication.status
+                calendar_description = publication.description
+            except (MalformedManagedBlock, PublicationConflict):
+                publication_status = PublicationStatus.FAILED
+
+            record = BriefingRecord(
+                briefing_id=briefing_id,
+                owner_id=self.owner_id,
+                event_instance_key=event.instance_key,
+                event_id=event.event_id,
+                version=version,
+                generated_at=self.clock.now(),
+                source_fingerprint=retrieval.fingerprint,
+                output=output,
+                evidence=retrieval.evidence,
+                citations=citations,
+                missing_sources=retrieval.missing_sources,
+                publication_status=publication_status,
+                calendar_description=calendar_description,
+            )
+            self.repository.save_briefing(record)
+            if retrieval.missing_sources or publication_status is PublicationStatus.FAILED:
+                job.transition(JobState.PARTIALLY_COMPLETE)
+            else:
+                job.transition(JobState.READY)
+            self._audit_ready(job, retrieval, record)
+            return record
+        except Exception as error:
+            job.error_code = type(error).__name__
+            if job.state not in TERMINAL_STATES:
+                job.transition(JobState.FAILED)
+            self.repository.audit(
+                AuditEntry(
+                    occurred_at=self.clock.now(),
+                    action="job_failed",
+                    job_id=job.job_id,
+                    event_id=event.event_id,
+                    reason_code=job.error_code,
+                )
+            )
+            raise
+
+    async def refresh(
+        self,
+        *,
+        event: CalendarEvent,
+        trigger: JobTrigger,
+    ) -> BriefingRecord | None:
+        retrieval = await self.retriever.retrieve(event)
+        current = self.repository.current_briefing(event.instance_key)
+        if current and current.source_fingerprint == retrieval.fingerprint:
+            self.repository.audit(
+                AuditEntry(
+                    occurred_at=self.clock.now(),
+                    action="refresh_no_change",
+                    event_id=event.event_id,
+                )
+            )
+            return current
+        key = f"{self.owner_id}|{event.instance_key}|{trigger.value}|{retrieval.fingerprint}"
+        job = self._job(
+            event=event,
+            idempotency_key=key,
+            trigger=trigger,
+            source_fingerprint=retrieval.fingerprint,
+            due_at=self.clock.now(),
+        )
+        stored, created = self.repository.add_job(job)
+        if created:
+            stored.transition(JobState.REFRESHING)
+            self.queue.enqueue(
+                ScheduledTask(
+                    task_id=stored.idempotency_key,
+                    job_id=stored.job_id,
+                    due_at=stored.due_at,
+                )
+            )
+        results = await self.run_due()
+        return results[-1] if results else self.repository.current_briefing(event.instance_key)
+
+    def _job(
+        self,
+        *,
+        event: CalendarEvent,
+        idempotency_key: str,
+        trigger: JobTrigger,
+        source_fingerprint: str,
+        due_at: datetime,
+    ) -> BriefingJob:
+        job_id = "job_" + hashlib.sha256(idempotency_key.encode()).hexdigest()[:16]
+        return BriefingJob(
+            job_id=job_id,
+            idempotency_key=idempotency_key,
+            owner_id=self.owner_id,
+            event_instance_key=event.instance_key,
+            event_id=event.event_id,
+            trigger=trigger,
+            source_fingerprint=source_fingerprint,
+            due_at=due_at,
+        )
+
+    def _briefing_id(
+        self,
+        event: CalendarEvent,
+        retrieval: RetrievalResult,
+        version: int,
+    ) -> str:
+        value = f"{event.instance_key}|{retrieval.fingerprint}|{version}"
+        return "brief_" + hashlib.sha256(value.encode()).hexdigest()[:16]
+
+    def _audit_ready(
+        self,
+        job: BriefingJob,
+        retrieval: RetrievalResult,
+        record: BriefingRecord,
+    ) -> None:
+        self.repository.audit(
+            AuditEntry(
+                occurred_at=self.clock.now(),
+                action="briefing_ready",
+                job_id=job.job_id,
+                event_id=job.event_id,
+                reason_code=job.state.value,
+                counts={
+                    "candidates": retrieval.diagnostics.candidate_count,
+                    "retained": retrieval.diagnostics.retained_count,
+                    "duplicates": retrieval.diagnostics.duplicate_count,
+                    "citations": len(record.citations),
+                },
+            )
+        )
