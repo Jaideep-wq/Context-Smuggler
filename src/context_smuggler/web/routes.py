@@ -143,11 +143,15 @@ async def briefing_page(briefing_id: str, request: Request) -> HTMLResponse:
     )
 
 
-@router.get("/sources/{evidence_id}", response_class=HTMLResponse, include_in_schema=False)
-async def source_page(evidence_id: str, request: Request) -> HTMLResponse:
+@router.get(
+    "/briefings/{briefing_id}/sources/{evidence_id}",
+    response_class=HTMLResponse,
+    include_in_schema=False,
+)
+async def source_page(briefing_id: str, evidence_id: str, request: Request) -> HTMLResponse:
     demo = require_owner(request)
-    briefing = demo.current_briefing()
-    if briefing is None:
+    briefing = demo.repository.briefing(briefing_id)
+    if briefing is None or briefing.owner_id != demo.owner_id:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Source not found")
     evidence = next(
         (item for item in briefing.evidence if item.evidence_id == evidence_id),

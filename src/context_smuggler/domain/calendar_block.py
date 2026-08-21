@@ -20,6 +20,8 @@ def extract_managed_block(description: str) -> str | None:
     if starts != ends or starts > 1:
         raise MalformedManagedBlock("Calendar description has malformed managed block markers")
     match = BLOCK_PATTERN.search(description)
+    if starts == 1 and match is None:
+        raise MalformedManagedBlock("Calendar description has reversed managed block markers")
     return match.group(0) if match else None
 
 

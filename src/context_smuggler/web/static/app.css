@@ -10,6 +10,7 @@ a { color: inherit; }
 .badge-synthetic { background: #fff0cc; color: #76500c; }
 .badge-private { background: #e9e7ff; color: #50449a; }
 .badge-ready { background: var(--green-soft); color: var(--green); }
+.badge-partial { background: #fff0cc; color: #76500c; }
 .shell { width: min(1180px,90vw); margin: 0 auto; padding: 64px 0 100px; }
 .hero { display: flex; justify-content: space-between; gap: 48px; align-items: flex-end; margin-bottom: 42px; }
 .hero h1,.brief-header h1,.source-page h1 { margin: 4px 0 16px; font-family: Georgia,'Times New Roman',serif; font-size: clamp(42px,6vw,72px); line-height: .98; letter-spacing: -.045em; font-weight: 500; }

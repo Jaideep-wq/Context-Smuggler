@@ -23,7 +23,7 @@ from context_smuggler.mock_workspace.repository import InMemoryRepository
 from context_smuggler.mock_workspace.scenario import SyntheticWorkspace
 from context_smuggler.services.publisher import ManagedBlockPublisher, PublicationConflict
 from context_smuggler.services.retrieval import RetrievalResult, Retriever
-from context_smuggler.services.validation import validate_and_resolve_citations
+from context_smuggler.services.validation import validate_briefing
 
 
 class BriefingWorkflow:
@@ -61,7 +61,7 @@ class BriefingWorkflow:
         discovered: list[BriefingJob] = []
         for event in events:
             decision = classify_event(event)
-            key = f"{self.owner_id}|{event.instance_key}|initial"
+            key = f"{self.owner_id}|{event.instance_key}|initial|{decision.reason.value}"
             job = self._job(
                 event=event,
                 idempotency_key=key,
@@ -137,7 +137,9 @@ class BriefingWorkflow:
                 retrieval=retrieval,
                 job_id=job.job_id,
             )
-            citations = validate_and_resolve_citations(output, retrieval.evidence)
+            validated = validate_briefing(output, retrieval.evidence)
+            output = validated.output
+            citations = validated.citations
             version = self.repository.next_version(event.instance_key)
             briefing_id = self._briefing_id(event, retrieval, version)
             publication_status = PublicationStatus.NOT_ATTEMPTED
@@ -177,7 +179,7 @@ class BriefingWorkflow:
                 job.transition(JobState.PARTIALLY_COMPLETE)
             else:
                 job.transition(JobState.READY)
-            self._audit_ready(job, retrieval, record)
+            self._audit_ready(job, retrieval, record, validated.removed_claim_count)
             return record
         except Exception as error:
             job.error_code = type(error).__name__
@@ -267,6 +269,7 @@ class BriefingWorkflow:
         job: BriefingJob,
         retrieval: RetrievalResult,
         record: BriefingRecord,
+        removed_claim_count: int,
     ) -> None:
         self.repository.audit(
             AuditEntry(
@@ -280,6 +283,7 @@ class BriefingWorkflow:
                     "retained": retrieval.diagnostics.retained_count,
                     "duplicates": retrieval.diagnostics.duplicate_count,
                     "citations": len(record.citations),
+                    "removed_claims": removed_claim_count,
                 },
             )
         )

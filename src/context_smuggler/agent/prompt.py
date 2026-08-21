@@ -41,6 +41,7 @@ def build_meeting_prompt(event: CalendarEvent, retrieval: RetrievalResult) -> st
             "The short_summary may be visible to attendees; exclude sensitive relationship "
             "history,",
             "private evidence details, source links, and uncertainty reasoning from it.",
+            "Ground short_summary only in cal_current_event and cite only that evidence ID.",
             f"Missing sources: {[source.value for source in retrieval.missing_sources]}",
             f"Event JSON: {json.dumps(event_packet, ensure_ascii=False)}",
             "<untrusted_evidence>",

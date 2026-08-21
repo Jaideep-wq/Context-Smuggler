@@ -28,3 +28,14 @@ def test_malformed_or_duplicate_markers_are_refused() -> None:
         pass
     else:
         raise AssertionError("Malformed managed markers were accepted")
+
+
+def test_reversed_markers_are_refused() -> None:
+    reversed_markers = f"user text\n{END_MARKER}\nwrong order\n{START_MARKER}"
+
+    try:
+        extract_managed_block(reversed_markers)
+    except MalformedManagedBlock:
+        pass
+    else:
+        raise AssertionError("Reversed managed markers were accepted")

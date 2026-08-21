@@ -74,6 +74,10 @@ class BriefingRecord:
     publication_status: PublicationStatus
     calendar_description: str
 
+    @property
+    def is_partially_complete(self) -> bool:
+        return bool(self.missing_sources) or self.publication_status is PublicationStatus.FAILED
+
 
 @dataclass(frozen=True, slots=True)
 class AuditEntry:

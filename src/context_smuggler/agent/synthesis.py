@@ -155,14 +155,22 @@ class FakeSynthesizer:
             if launch_brief
             else ()
         )
-        talking_source = budget or history or current
+        if budget is not None:
+            talking_point = _claim(
+                "Confirm whether the additional support budget has been approved.", budget
+            )
+        elif history is not None:
+            talking_point = _claim(
+                "Revisit the pending final budget decision from the previous review.", history
+            )
+        else:
+            talking_point = _claim(
+                "Review Apollo launch readiness and the remaining budget question.", current
+            )
         uncertainties = tuple(
             f"{source.value.title()} was unavailable, so related context may be incomplete."
             for source in retrieval.missing_sources
         )
-        summary_sources = tuple(
-            item.evidence_id for item in (history, budget, launch_brief) if item is not None
-        ) or (current.evidence_id,)
         return MeetingBriefOutput(
             title=event.title,
             why=(
@@ -184,21 +192,15 @@ class FakeSynthesizer:
             open_questions=question_claims,
             commitments=commitments,
             relevant_materials=material_claims,
-            talking_points=(
-                _claim(
-                    "Confirm the budget owner and whether support coverage is launch-ready.",
-                    talking_source,
-                ),
-            ),
+            talking_points=(talking_point,),
             uncertainties=uncertainties,
             source_coverage=tuple(
                 source for source in EvidenceSource if source not in retrieval.missing_sources
             ),
             short_summary=(
-                "Prep ready: confirm phased-rollout readiness, support coverage, "
-                "and the remaining budget decision."
+                "Prep ready: focus on launch readiness and the unresolved budget question."
             ),
-            short_summary_evidence_ids=summary_sources,
+            short_summary_evidence_ids=(current.evidence_id,),
         )
 
 

@@ -79,3 +79,24 @@ def test_user_edited_calendar_block_is_never_overwritten() -> None:
     assert partial.publication_status is PublicationStatus.FAILED
     assert partial.calendar_description == edited_description
     assert demo.workspace.event.description == edited_description
+    assert partial.is_partially_complete
+
+
+def test_previously_skipped_event_is_scheduled_after_override_is_removed() -> None:
+    demo = runtime()
+    original_description = demo.workspace.event.description
+    demo.workspace.event = replace(
+        demo.workspace.event,
+        description=f"{original_description} #nobrief",
+    )
+
+    skipped = asyncio.run(demo.workflow.reconcile())[-1]
+    assert skipped.state is JobState.SKIPPED
+    assert len(demo.queue) == 0
+
+    demo.workspace.event = replace(demo.workspace.event, description=original_description)
+    scheduled = asyncio.run(demo.workflow.reconcile())[-1]
+
+    assert scheduled.state is JobState.SCHEDULED
+    assert scheduled.job_id != skipped.job_id
+    assert len(demo.queue) == 1
