@@ -6,7 +6,7 @@ from context_smuggler.composition import build_providers
 from context_smuggler.config import Settings
 from context_smuggler.domain.calendar_block import START_MARKER
 from context_smuggler.domain.models import EvidenceSource
-from context_smuggler.domain.records import PublicationStatus
+from context_smuggler.domain.records import JobTrigger, PublicationStatus
 from context_smuggler.domain.state import JobState
 from context_smuggler.services.runtime import DemoRuntime
 
@@ -100,3 +100,28 @@ def test_previously_skipped_event_is_scheduled_after_override_is_removed() -> No
     assert scheduled.state is JobState.SCHEDULED
     assert scheduled.job_id != skipped.job_id
     assert len(demo.queue) == 1
+
+
+def test_refresh_reprocesses_a_fingerprint_after_source_state_cycles() -> None:
+    demo = runtime()
+    initial = asyncio.run(demo.run_autonomous_cycle())
+    first_outage = asyncio.run(demo.simulate_gmail_outage())
+    demo.workspace.set_source_failure(EvidenceSource.GMAIL, False)
+    recovered = asyncio.run(
+        demo.workflow.refresh(event=demo.workspace.event, trigger=JobTrigger.SOURCE_CHANGE)
+    )
+    second_outage = asyncio.run(demo.simulate_gmail_outage())
+
+    assert initial is not None
+    assert first_outage is not None
+    assert recovered is not None
+    assert second_outage is not None
+    assert [
+        initial.version,
+        first_outage.version,
+        recovered.version,
+        second_outage.version,
+    ] == [1, 2, 3, 4]
+    assert recovered.missing_sources == ()
+    assert second_outage.missing_sources == (EvidenceSource.GMAIL,)
+    assert second_outage.briefing_id != first_outage.briefing_id

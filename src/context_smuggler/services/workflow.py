@@ -213,7 +213,11 @@ class BriefingWorkflow:
                 )
             )
             return current
-        key = f"{self.owner_id}|{event.instance_key}|{trigger.value}|{retrieval.fingerprint}"
+        prior_version = current.briefing_id if current is not None else "none"
+        key = (
+            f"{self.owner_id}|{event.instance_key}|{trigger.value}|"
+            f"{prior_version}|{retrieval.fingerprint}"
+        )
         job = self._job(
             event=event,
             idempotency_key=key,

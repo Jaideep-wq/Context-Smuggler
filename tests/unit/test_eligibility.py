@@ -18,6 +18,12 @@ def test_normal_meeting_is_eligible() -> None:
     assert classify_event(event()).reason is EligibilityReason.ELIGIBLE_MEETING
 
 
+def test_contextual_lunch_and_learn_remains_eligible() -> None:
+    candidate = replace(event(), title="Lunch and learn: Apollo rollout")
+
+    assert classify_event(candidate).eligible
+
+
 @pytest.mark.parametrize(
     ("candidate", "reason"),
     [
@@ -32,7 +38,10 @@ def test_normal_meeting_is_eligible() -> None:
         ),
         (replace(event(), event_type=EventType.FOCUS_TIME), EligibilityReason.SYSTEM_EVENT),
         (replace(event(), is_all_day=True), EligibilityReason.ALL_DAY),
+        (replace(event(), title="Team lunch"), EligibilityReason.ROUTINE_EVENT),
+        (replace(event(), title="Daily commute"), EligibilityReason.ROUTINE_EVENT),
         (replace(event(), attendees=()), EligibilityReason.NO_ATTENDEES),
+        (replace(event(), title="Meeting", description=""), EligibilityReason.NO_CONTEXT),
     ],
 )
 def test_ineligible_events_are_skipped_deterministically(

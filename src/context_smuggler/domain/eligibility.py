@@ -1,5 +1,6 @@
 """Deterministic meeting eligibility policy."""
 
+import re
 from dataclasses import dataclass
 from enum import StrEnum
 
@@ -20,6 +21,7 @@ class EligibilityReason(StrEnum):
     ALL_DAY = "all_day"
     NO_ATTENDEES = "no_attendees"
     NO_CONTEXT = "no_context"
+    ROUTINE_EVENT = "routine_event"
 
 
 @dataclass(frozen=True, slots=True)
@@ -35,6 +37,13 @@ SYSTEM_EVENT_TYPES = {
     EventType.WORKING_LOCATION,
 }
 
+ROUTINE_TITLE_PATTERN = re.compile(
+    r"^(?:(?:team\s+)?lunch(?:\s+with\b.*)?|(?:daily\s+)?commute|"
+    r"coffee(?:\s+break)?|gym|workout|school\s+run)$",
+    flags=re.IGNORECASE,
+)
+LOW_SIGNAL_TITLES = {"block", "busy", "calendar event", "hold", "meeting"}
+
 
 def classify_event(event: CalendarEvent) -> EligibilityDecision:
     """Classify a Calendar event without model input or provider side effects."""
@@ -49,8 +58,13 @@ def classify_event(event: CalendarEvent) -> EligibilityDecision:
         return EligibilityDecision(False, EligibilityReason.SYSTEM_EVENT)
     if event.is_all_day:
         return EligibilityDecision(False, EligibilityReason.ALL_DAY)
+    normalized_title = " ".join(event.title.split())
+    if ROUTINE_TITLE_PATTERN.fullmatch(normalized_title):
+        return EligibilityDecision(False, EligibilityReason.ROUTINE_EVENT)
     if not event.attendees:
         return EligibilityDecision(False, EligibilityReason.NO_ATTENDEES)
-    if not event.title.strip() and not event.description.strip():
+    if (
+        not normalized_title or normalized_title.casefold() in LOW_SIGNAL_TITLES
+    ) and not event.description.strip():
         return EligibilityDecision(False, EligibilityReason.NO_CONTEXT)
     return EligibilityDecision(True, EligibilityReason.ELIGIBLE_MEETING)
