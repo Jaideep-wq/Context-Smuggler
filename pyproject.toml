@@ -4,12 +4,14 @@ build-backend = "hatchling.build"
 
 [project]
 name = "context-smuggler"
-version = "0.1.0"
+version = "0.2.0"
 description = "Autonomous, source-backed meeting preparation from Google Workspace context."
 readme = "README.md"
 requires-python = ">=3.12,<3.13"
 dependencies = [
     "fastapi>=0.116,<1",
+    "google-adk[gcp]>=2,<3",
+    "jinja2>=3.1,<4",
     "pydantic-settings>=2.10,<3",
     "uvicorn[standard]>=0.35,<1",
 ]

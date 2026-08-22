@@ -1,0 +1,19 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>{% block title %}Context Smuggler{% endblock %}</title>
+    <link rel="stylesheet" href="{{ url_for('static', path='/app.css') }}">
+  </head>
+  <body>
+    <header class="topbar">
+      <a class="brand" href="/demo"><span class="brand-mark">CS</span> Context Smuggler</a>
+      <div class="topbar-badges">
+        <span class="badge badge-synthetic">Synthetic demo data</span>
+        <span class="badge badge-private">Owner-private page</span>
+      </div>
+    </header>
+    <main class="shell">{% block content %}{% endblock %}</main>
+  </body>
+</html>

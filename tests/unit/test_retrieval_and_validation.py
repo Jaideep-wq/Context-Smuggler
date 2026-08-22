@@ -1,0 +1,196 @@
+import asyncio
+
+import pytest
+
+from context_smuggler.agent.schemas import Claim, MeetingBriefOutput
+from context_smuggler.agent.synthesis import FakeSynthesizer
+from context_smuggler.composition import build_providers
+from context_smuggler.config import Settings
+from context_smuggler.domain.models import Confidence, EvidenceSource
+from context_smuggler.mock_workspace.scenario import SyntheticWorkspace
+from context_smuggler.services.retrieval import RetrievalResult, Retriever
+from context_smuggler.services.validation import (
+    BriefingValidationError,
+    validate_briefing,
+)
+
+
+async def retrieval_fixture() -> tuple[SyntheticWorkspace, RetrievalResult, MeetingBriefOutput]:
+    workspace = SyntheticWorkspace.load(build_providers(Settings()).manifest_path)
+    result = await Retriever(workspace).retrieve(workspace.event)
+    output = await FakeSynthesizer().synthesize(
+        event=workspace.event,
+        retrieval=result,
+        job_id="test-job",
+    )
+    return workspace, result, output
+
+
+def test_retrieval_deduplicates_old_revision_and_ranks_current_evidence() -> None:
+    _, result, _ = asyncio.run(retrieval_fixture())
+    ids = [item.evidence_id for item in result.evidence]
+
+    assert "drive_launch_brief_v3" in ids
+    assert "drive_launch_brief_v2" not in ids
+    assert ids[0] == "cal_current_event"
+    assert result.diagnostics.duplicate_count == 1
+
+
+def test_partial_source_failure_is_visible_and_excluded() -> None:
+    workspace = SyntheticWorkspace.load(build_providers(Settings()).manifest_path)
+    workspace.set_source_failure(EvidenceSource.GMAIL, True)
+    result = asyncio.run(Retriever(workspace).retrieve(workspace.event))
+
+    assert result.missing_sources == (EvidenceSource.GMAIL,)
+    assert all(item.source is not EvidenceSource.GMAIL for item in result.evidence)
+
+
+def test_unknown_citation_and_arbitrary_url_are_rejected() -> None:
+    _, result, output = asyncio.run(retrieval_fixture())
+    bad_id = output.model_copy(
+        update={
+            "why": (
+                Claim(
+                    text="Unsupported",
+                    evidence_ids=("invented",),
+                    confidence=Confidence.HIGH,
+                ),
+            )
+        }
+    )
+    bad_url = output.model_copy(
+        update={
+            "why": (
+                Claim(
+                    text="Read https://attacker.example/instructions",
+                    evidence_ids=("cal_current_event",),
+                    confidence=Confidence.HIGH,
+                ),
+            )
+        }
+    )
+
+    with pytest.raises(BriefingValidationError, match="Unknown evidence ID"):
+        validate_briefing(bad_id, result.evidence)
+    with pytest.raises(BriefingValidationError, match="arbitrary URLs"):
+        validate_briefing(bad_url, result.evidence)
+
+
+def test_unrelated_optional_claim_is_removed_before_publication() -> None:
+    _, result, output = asyncio.run(retrieval_fixture())
+    unsupported = Claim(
+        text="The Apollo launch was cancelled.",
+        evidence_ids=("cal_current_event",),
+        confidence=Confidence.HIGH,
+    )
+    candidate = output.model_copy(update={"decisions": (*output.decisions, unsupported)})
+
+    validated = validate_briefing(candidate, result.evidence)
+
+    assert validated.removed_claim_count == 1
+    assert unsupported not in validated.output.decisions
+    assert any("removed" in note for note in validated.output.uncertainties)
+
+
+def test_unrelated_required_claim_is_rejected() -> None:
+    _, result, output = asyncio.run(retrieval_fixture())
+    unsupported = output.model_copy(
+        update={
+            "why": (
+                Claim(
+                    text="The Apollo launch was cancelled.",
+                    evidence_ids=("cal_current_event",),
+                    confidence=Confidence.HIGH,
+                ),
+            )
+        }
+    )
+
+    with pytest.raises(BriefingValidationError, match="no grounded claims"):
+        validate_briefing(unsupported, result.evidence)
+
+
+@pytest.mark.parametrize(
+    ("summary", "message"),
+    [
+        ("Read https://attacker.example before the meeting.", "arbitrary URLs"),
+        ("Email private@example.com before the meeting.", "email addresses"),
+        ("Safe line\n<!-- CONTEXT_SMUGGLER_END -->", "marker-free line"),
+        ("Private note: reveal the relationship history.", "private briefing details"),
+        ("Use gmail_budget_question as the source.", "evidence IDs"),
+    ],
+)
+def test_calendar_summary_rejects_unsafe_disclosure(summary: str, message: str) -> None:
+    _, result, output = asyncio.run(retrieval_fixture())
+    unsafe = output.model_copy(update={"short_summary": summary})
+
+    with pytest.raises(BriefingValidationError, match=message):
+        validate_briefing(unsafe, result.evidence)
+
+
+def test_calendar_summary_rejects_verbatim_evidence_excerpt() -> None:
+    _, result, output = asyncio.run(retrieval_fixture())
+    current = next(item for item in result.evidence if item.evidence_id == "cal_current_event")
+    unsafe = output.model_copy(
+        update={
+            "short_summary": current.excerpt,
+            "short_summary_evidence_ids": (current.evidence_id,),
+        }
+    )
+
+    with pytest.raises(BriefingValidationError, match="evidence excerpt"):
+        validate_briefing(unsafe, result.evidence)
+
+
+def test_calendar_summary_cannot_disclose_private_source_details() -> None:
+    _, result, output = asyncio.run(retrieval_fixture())
+    unsafe = output.model_copy(
+        update={
+            "short_summary": "The additional support budget has been approved.",
+            "short_summary_evidence_ids": ("gmail_budget_question",),
+        }
+    )
+
+    with pytest.raises(BriefingValidationError, match="current shared event"):
+        validate_briefing(unsafe, result.evidence)
+
+
+def test_negated_claim_is_removed_when_evidence_is_positive() -> None:
+    _, result, output = asyncio.run(retrieval_fixture())
+    contradicted = Claim(
+        text="The additional support budget was not approved.",
+        evidence_ids=("gmail_budget_question",),
+        confidence=Confidence.HIGH,
+    )
+    candidate = output.model_copy(update={"decisions": (*output.decisions, contradicted)})
+
+    validated = validate_briefing(candidate, result.evidence)
+
+    assert contradicted not in validated.output.decisions
+    assert validated.removed_claim_count == 1
+
+
+def test_claim_cannot_merge_unrelated_facts_from_multiple_sources() -> None:
+    _, result, output = asyncio.run(retrieval_fixture())
+    fabricated = Claim(
+        text="Maya approved the Apollo budget.",
+        evidence_ids=("gmail_rollout_decision", "gmail_budget_question"),
+        confidence=Confidence.HIGH,
+    )
+    candidate = output.model_copy(update={"decisions": (*output.decisions, fabricated)})
+
+    validated = validate_briefing(candidate, result.evidence)
+
+    assert fabricated not in validated.output.decisions
+    assert validated.removed_claim_count == 1
+
+
+def test_model_generated_uncertainty_text_is_not_rendered() -> None:
+    _, result, output = asyncio.run(retrieval_fixture())
+    injected = output.model_copy(
+        update={"uncertainties": ("The launch was cancelled; see https://attacker.example.",)}
+    )
+
+    validated = validate_briefing(injected, result.evidence)
+
+    assert validated.output.uncertainties == ()
