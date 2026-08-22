@@ -157,7 +157,11 @@ class BriefingWorkflow:
             job.missing_sources = retrieval.missing_sources
             previous = self.repository.current_briefing(event.instance_key)
             published = self.repository.published_briefing(event.instance_key)
-            if previous and previous.source_fingerprint == retrieval.fingerprint:
+            if (
+                previous
+                and previous.source_fingerprint == retrieval.fingerprint
+                and previous.publication_status is not PublicationStatus.FAILED
+            ):
                 job.transition(JobState.READY)
                 self.repository.audit(
                     AuditEntry(
@@ -264,7 +268,11 @@ class BriefingWorkflow:
     ) -> BriefingRecord | None:
         retrieval = await self.retriever.retrieve(event)
         current = self.repository.current_briefing(event.instance_key)
-        if current and current.source_fingerprint == retrieval.fingerprint:
+        if (
+            current
+            and current.source_fingerprint == retrieval.fingerprint
+            and current.publication_status is not PublicationStatus.FAILED
+        ):
             self.repository.audit(
                 AuditEntry(
                     occurred_at=self.clock.now(),

@@ -2,11 +2,13 @@ import asyncio
 from dataclasses import replace
 from datetime import timedelta
 
+import pytest
+
 from context_smuggler.agent.schemas import MeetingBriefOutput
 from context_smuggler.agent.synthesis import FakeSynthesizer
 from context_smuggler.composition import build_providers
 from context_smuggler.config import Settings
-from context_smuggler.domain.calendar_block import START_MARKER
+from context_smuggler.domain.calendar_block import END_MARKER, START_MARKER
 from context_smuggler.domain.models import CalendarEvent, EventStatus, EvidenceSource
 from context_smuggler.domain.records import JobTrigger, PublicationStatus
 from context_smuggler.domain.state import JobState
@@ -132,6 +134,59 @@ def test_failed_publication_never_becomes_the_trusted_calendar_baseline() -> Non
     assert first_failure.publication_status is PublicationStatus.FAILED
     assert second_failure.publication_status is PublicationStatus.FAILED
     assert demo.workspace.event.description == edited_description
+
+
+@pytest.mark.parametrize("damage", ["missing_end", "reversed"])
+def test_malformed_calendar_block_only_prevents_publication(damage: str) -> None:
+    demo = runtime()
+    assert asyncio.run(demo.run_autonomous_cycle()) is not None
+    description = demo.workspace.event.description
+    if damage == "missing_end":
+        malformed = description.replace(END_MARKER, "")
+    else:
+        malformed = (
+            description.replace(START_MARKER, "__END_MARKER__")
+            .replace(END_MARKER, START_MARKER)
+            .replace("__END_MARKER__", END_MARKER)
+        )
+    demo.workspace.event = replace(
+        demo.workspace.event,
+        description=malformed,
+        etag=f"malformed-{damage}",
+    )
+
+    partial = asyncio.run(demo.simulate_source_change())
+
+    assert partial is not None
+    assert partial.version == 2
+    assert partial.publication_status is PublicationStatus.FAILED
+    assert partial.calendar_description == malformed
+    assert demo.workspace.event.description == malformed
+    latest_job = tuple(demo.repository.jobs_by_id.values())[-1]
+    assert latest_job.state is JobState.PARTIALLY_COMPLETE
+
+
+def test_manual_refresh_retries_failed_publication_with_unchanged_evidence() -> None:
+    demo = runtime()
+    published = asyncio.run(demo.run_autonomous_cycle())
+    assert published is not None
+    edited_description = demo.workspace.event.description.replace("Prep ready:", "USER EDIT:")
+    demo.workspace.event = replace(demo.workspace.event, description=edited_description)
+    failed = asyncio.run(demo.simulate_source_change())
+    assert failed is not None
+    assert failed.publication_status is PublicationStatus.FAILED
+    demo.workspace.event = replace(
+        demo.workspace.event,
+        description=published.calendar_description,
+    )
+
+    recovered = asyncio.run(demo.manual_refresh())
+
+    assert recovered is not None
+    assert recovered.version == 3
+    assert recovered.source_fingerprint == failed.source_fingerprint
+    assert recovered.publication_status is PublicationStatus.PUBLISHED
+    assert demo.workspace.event.description.count(START_MARKER) == 1
 
 
 def test_recurring_event_move_reschedules_its_pending_job() -> None:

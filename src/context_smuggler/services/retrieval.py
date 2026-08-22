@@ -8,7 +8,12 @@ import re
 from dataclasses import dataclass
 from datetime import datetime
 
-from context_smuggler.domain.calendar_block import strip_managed_block
+from context_smuggler.domain.calendar_block import (
+    END_MARKER,
+    START_MARKER,
+    MalformedManagedBlock,
+    strip_managed_block,
+)
 from context_smuggler.domain.models import CalendarEvent, EvidenceRecord, EvidenceSource
 from context_smuggler.mock_workspace.scenario import SourceUnavailable, SyntheticWorkspace
 
@@ -108,7 +113,7 @@ def evidence_fingerprint(
     values = [
         event.instance_key,
         event.title,
-        strip_managed_block(event.description),
+        _description_for_fingerprint(event.description),
         *(
             f"{item.evidence_id}:"
             f"{'' if item.metadata.get('kind') == 'current_event' else item.revision or ''}:"
@@ -118,6 +123,15 @@ def evidence_fingerprint(
         *(f"missing:{source.value}" for source in missing_sources),
     ]
     return hashlib.sha256("\n".join(values).encode()).hexdigest()
+
+
+def _description_for_fingerprint(description: str) -> str:
+    """Remove managed markers without letting malformed blocks abort retrieval."""
+
+    try:
+        return strip_managed_block(description)
+    except MalformedManagedBlock:
+        return description.replace(START_MARKER, "").replace(END_MARKER, "")
 
 
 def _normalize(record: EvidenceRecord) -> EvidenceRecord:
