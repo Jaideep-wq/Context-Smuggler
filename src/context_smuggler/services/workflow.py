@@ -26,6 +26,21 @@ from context_smuggler.services.retrieval import RetrievalResult, Retriever
 from context_smuggler.services.validation import validate_briefing
 
 
+def _event_revision(event: CalendarEvent) -> str:
+    if event.etag is not None:
+        return event.etag
+    values = (
+        event.title,
+        event.description,
+        event.start_at.isoformat(),
+        event.end_at.isoformat(),
+        event.status.value,
+        event.self_response_status.value,
+        *(attendee.email for attendee in event.attendees),
+    )
+    return hashlib.sha256("\n".join(values).encode()).hexdigest()
+
+
 class BriefingWorkflow:
     def __init__(
         self,
@@ -137,27 +152,49 @@ class BriefingWorkflow:
                 retrieval=retrieval,
                 job_id=job.job_id,
             )
-            validated = validate_briefing(output, retrieval.evidence)
+            validated = validate_briefing(
+                output,
+                retrieval.evidence,
+                missing_sources=retrieval.missing_sources,
+            )
             output = validated.output
             citations = validated.citations
             version = self.repository.next_version(event.instance_key)
             briefing_id = self._briefing_id(event, retrieval, version)
             publication_status = PublicationStatus.NOT_ATTEMPTED
-            calendar_description = event.description
-            try:
-                publication = self.publisher.publish(
-                    event=event,
-                    output=output,
-                    briefing_url=f"{self.base_url}/briefings/{briefing_id}",
-                    generated_at=self.clock.now(),
-                    expected_previous_description=(
-                        previous.calendar_description if previous is not None else None
-                    ),
+            latest_event = self.workspace.event
+            latest_decision = classify_event(latest_event)
+            if not latest_decision.eligible:
+                job.transition(JobState.CANCELLED)
+                self.repository.audit(
+                    AuditEntry(
+                        occurred_at=self.clock.now(),
+                        action="event_ineligible_before_publish",
+                        job_id=job.job_id,
+                        event_id=latest_event.event_id,
+                        reason_code=latest_decision.reason.value,
+                    )
                 )
-                publication_status = publication.status
-                calendar_description = publication.description
-            except (MalformedManagedBlock, PublicationConflict):
+                return None
+
+            calendar_description = latest_event.description
+            if _event_revision(latest_event) != _event_revision(event):
                 publication_status = PublicationStatus.FAILED
+            else:
+                try:
+                    publication = self.publisher.publish(
+                        event=latest_event,
+                        output=output,
+                        briefing_url=f"{self.base_url}/briefings/{briefing_id}",
+                        generated_at=self.clock.now(),
+                        expected_previous_description=(
+                            previous.calendar_description if previous is not None else None
+                        ),
+                    )
+                    publication_status = publication.status
+                    calendar_description = publication.description
+                except (MalformedManagedBlock, PublicationConflict):
+                    publication_status = PublicationStatus.FAILED
 
             record = BriefingRecord(
                 briefing_id=briefing_id,

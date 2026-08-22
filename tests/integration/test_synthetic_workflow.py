@@ -2,18 +2,54 @@ import asyncio
 from dataclasses import replace
 from datetime import timedelta
 
+from context_smuggler.agent.schemas import MeetingBriefOutput
+from context_smuggler.agent.synthesis import FakeSynthesizer
 from context_smuggler.composition import build_providers
 from context_smuggler.config import Settings
 from context_smuggler.domain.calendar_block import START_MARKER
-from context_smuggler.domain.models import EvidenceSource
+from context_smuggler.domain.models import CalendarEvent, EventStatus, EvidenceSource
 from context_smuggler.domain.records import JobTrigger, PublicationStatus
 from context_smuggler.domain.state import JobState
+from context_smuggler.services.retrieval import RetrievalResult
 from context_smuggler.services.runtime import DemoRuntime
 
 
 def runtime() -> DemoRuntime:
     settings = Settings.model_validate({"APP_ENV": "test", "MODEL_MODE": "fake"})
     return DemoRuntime(settings, build_providers(settings))
+
+
+class EventMutatingSynthesizer:
+    def __init__(self, demo: DemoRuntime, *, cancel: bool = False) -> None:
+        self.demo = demo
+        self.cancel = cancel
+        self.delegate = FakeSynthesizer()
+
+    async def synthesize(
+        self,
+        *,
+        event: CalendarEvent,
+        retrieval: RetrievalResult,
+        job_id: str,
+    ) -> MeetingBriefOutput:
+        output = await self.delegate.synthesize(
+            event=event,
+            retrieval=retrieval,
+            job_id=job_id,
+        )
+        if self.cancel:
+            self.demo.workspace.event = replace(
+                self.demo.workspace.event,
+                status=EventStatus.CANCELLED,
+                etag="external-cancellation",
+            )
+        else:
+            self.demo.workspace.event = replace(
+                self.demo.workspace.event,
+                description=f"{event.description}\nUser edit during synthesis.",
+                etag="external-description-edit",
+            )
+        return output
 
 
 def test_autonomous_cycle_runs_at_t_minus_45_and_is_idempotent() -> None:
@@ -125,3 +161,29 @@ def test_refresh_reprocesses_a_fingerprint_after_source_state_cycles() -> None:
     assert recovered.missing_sources == ()
     assert second_outage.missing_sources == (EvidenceSource.GMAIL,)
     assert second_outage.briefing_id != first_outage.briefing_id
+
+
+def test_concurrent_event_edit_is_preserved_and_calendar_publish_is_refused() -> None:
+    demo = runtime()
+    demo.workflow.synthesizer = EventMutatingSynthesizer(demo)
+
+    briefing = asyncio.run(demo.run_autonomous_cycle())
+
+    assert briefing is not None
+    assert briefing.publication_status is PublicationStatus.FAILED
+    assert briefing.is_partially_complete
+    assert "User edit during synthesis." in demo.workspace.event.description
+    assert START_MARKER not in demo.workspace.event.description
+
+
+def test_concurrent_cancellation_stops_publication() -> None:
+    demo = runtime()
+    demo.workflow.synthesizer = EventMutatingSynthesizer(demo, cancel=True)
+
+    briefing = asyncio.run(demo.run_autonomous_cycle())
+
+    assert briefing is None
+    assert demo.current_briefing() is None
+    assert START_MARKER not in demo.workspace.event.description
+    latest_job = tuple(demo.repository.jobs_by_id.values())[-1]
+    assert latest_job.state is JobState.CANCELLED

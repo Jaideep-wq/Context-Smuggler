@@ -153,3 +153,29 @@ def test_calendar_summary_cannot_disclose_private_source_details() -> None:
 
     with pytest.raises(BriefingValidationError, match="current shared event"):
         validate_briefing(unsafe, result.evidence)
+
+
+def test_negated_claim_is_removed_when_evidence_is_positive() -> None:
+    _, result, output = asyncio.run(retrieval_fixture())
+    contradicted = Claim(
+        text="The additional support budget was not approved.",
+        evidence_ids=("gmail_budget_question",),
+        confidence=Confidence.HIGH,
+    )
+    candidate = output.model_copy(update={"decisions": (*output.decisions, contradicted)})
+
+    validated = validate_briefing(candidate, result.evidence)
+
+    assert contradicted not in validated.output.decisions
+    assert validated.removed_claim_count == 1
+
+
+def test_model_generated_uncertainty_text_is_not_rendered() -> None:
+    _, result, output = asyncio.run(retrieval_fixture())
+    injected = output.model_copy(
+        update={"uncertainties": ("The launch was cancelled; see https://attacker.example.",)}
+    )
+
+    validated = validate_briefing(injected, result.evidence)
+
+    assert validated.output.uncertainties == ()

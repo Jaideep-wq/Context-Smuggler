@@ -7,7 +7,7 @@ from dataclasses import dataclass
 from urllib.parse import urlparse
 
 from context_smuggler.agent.schemas import Claim, MeetingBriefOutput
-from context_smuggler.domain.models import EvidenceRecord
+from context_smuggler.domain.models import EvidenceRecord, EvidenceSource
 from context_smuggler.domain.records import Citation
 
 ALLOWED_SOURCE_HOSTS = {"calendar.google.com", "drive.google.com", "mail.google.com"}
@@ -62,6 +62,7 @@ MATERIAL_ASSERTIONS = {
     "postpone",
     "reject",
 }
+NEGATION_TOKENS = {"neither", "never", "no", "nor", "not", "without"}
 FORBIDDEN_SUMMARY_PHRASES = {
     "confidence reasoning",
     "evidence excerpt",
@@ -86,6 +87,7 @@ class ValidatedBriefing:
 def validate_briefing(
     output: MeetingBriefOutput,
     evidence: tuple[EvidenceRecord, ...],
+    missing_sources: tuple[EvidenceSource, ...] = (),
 ) -> ValidatedBriefing:
     """Remove unsupported optional claims and reject unsafe required content."""
 
@@ -111,7 +113,10 @@ def validate_briefing(
     if set(output.source_coverage) - {item.source for item in evidence}:
         raise BriefingValidationError("Source coverage claims a source absent from evidence")
 
-    uncertainties = output.uncertainties
+    uncertainties = tuple(
+        f"{source.value.title()} was unavailable, so related context may be incomplete."
+        for source in missing_sources
+    )
     if removed_claim_count:
         note = (
             f"{removed_claim_count} generated claim(s) were removed because the cited "
@@ -195,7 +200,17 @@ def _text_is_supported(text: str, evidence: tuple[EvidenceRecord, ...]) -> bool:
     if len(overlap) / len(claim_tokens) < 0.35:
         return False
     material_claims = claim_tokens & MATERIAL_ASSERTIONS
-    return material_claims <= evidence_tokens
+    if not material_claims <= evidence_tokens:
+        return False
+    evidence_text = " ".join(f"{item.title} {item.excerpt}" for item in evidence)
+    for assertion in material_claims:
+        claim_polarities = _term_polarities(text, assertion)
+        evidence_polarities = _term_polarities(evidence_text, assertion)
+        if not claim_polarities <= evidence_polarities:
+            return False
+    if _has_negation(text) and not _has_negation(evidence_text):
+        return False
+    return True
 
 
 def _content_tokens(text: str) -> set[str]:
@@ -210,6 +225,7 @@ def _normalize_token(token: str) -> str:
     if token.startswith("attend"):
         return "attend"
     irregular = {
+        "approval": "approve",
         "approved": "approve",
         "cancelled": "cancel",
         "chose": "choose",
@@ -231,6 +247,24 @@ def _normalize_token(token: str) -> str:
     if len(token) > 3 and token.endswith("s") and not token.endswith("ss"):
         return token[:-1]
     return token
+
+
+def _term_polarities(text: str, term: str) -> set[bool]:
+    tokens = [_normalize_token(token) for token in TOKEN_PATTERN.findall(text.casefold())]
+    polarities: set[bool] = set()
+    for index, token in enumerate(tokens):
+        if token != term:
+            continue
+        preceding = tokens[max(0, index - 3) : index]
+        polarities.add(any(item in NEGATION_TOKENS for item in preceding))
+    return polarities
+
+
+def _has_negation(text: str) -> bool:
+    return any(
+        _normalize_token(token) in NEGATION_TOKENS
+        for token in TOKEN_PATTERN.findall(text.casefold())
+    )
 
 
 def _copies_long_evidence_phrase(
