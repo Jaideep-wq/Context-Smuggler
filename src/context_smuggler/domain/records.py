@@ -38,6 +38,7 @@ class BriefingJob:
     trigger: JobTrigger
     source_fingerprint: str
     due_at: datetime
+    event_revision: str
     state: JobState = JobState.DISCOVERED
     attempt_count: int = 0
     eligibility_reason: EligibilityReason = EligibilityReason.ELIGIBLE_MEETING

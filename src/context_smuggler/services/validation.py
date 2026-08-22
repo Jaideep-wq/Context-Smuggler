@@ -189,8 +189,18 @@ def _validate_short_summary(
 
 
 def _text_is_supported(text: str, evidence: tuple[EvidenceRecord, ...]) -> bool:
+    anchors = _claim_anchors(text, evidence)
+    return any(_record_supports_text(text, item, anchors) for item in evidence)
+
+
+def _record_supports_text(
+    text: str,
+    evidence: EvidenceRecord,
+    anchors: set[str],
+) -> bool:
     claim_tokens = _content_tokens(text)
-    evidence_tokens = _content_tokens(" ".join(f"{item.title} {item.excerpt}" for item in evidence))
+    evidence_text = f"{evidence.title} {evidence.excerpt}"
+    evidence_tokens = _content_tokens(evidence_text)
     if not claim_tokens:
         return False
     overlap = claim_tokens & evidence_tokens
@@ -202,7 +212,8 @@ def _text_is_supported(text: str, evidence: tuple[EvidenceRecord, ...]) -> bool:
     material_claims = claim_tokens & MATERIAL_ASSERTIONS
     if not material_claims <= evidence_tokens:
         return False
-    evidence_text = " ".join(f"{item.title} {item.excerpt}" for item in evidence)
+    if not anchors <= evidence_tokens:
+        return False
     for assertion in material_claims:
         claim_polarities = _term_polarities(text, assertion)
         evidence_polarities = _term_polarities(evidence_text, assertion)
@@ -211,6 +222,21 @@ def _text_is_supported(text: str, evidence: tuple[EvidenceRecord, ...]) -> bool:
     if _has_negation(text) and not _has_negation(evidence_text):
         return False
     return True
+
+
+def _claim_anchors(text: str, evidence: tuple[EvidenceRecord, ...]) -> set[str]:
+    """Return entity-like cited tokens that must occur together in one record."""
+
+    claim_tokens = _content_tokens(text)
+    cited_named_tokens = {
+        _normalize_token(token.casefold())
+        for item in evidence
+        for token in re.findall(
+            r"\b[A-Z][A-Za-z0-9]*\b",
+            f"{item.title} {item.excerpt}",
+        )
+    }
+    return claim_tokens & cited_named_tokens
 
 
 def _content_tokens(text: str) -> set[str]:

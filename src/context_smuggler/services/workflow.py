@@ -77,17 +77,39 @@ class BriefingWorkflow:
         for event in events:
             decision = classify_event(event)
             key = f"{self.owner_id}|{event.instance_key}|initial|{decision.reason.value}"
+            due_at = max(now, event.start_at - timedelta(minutes=self.briefing_lead_minutes))
+            event_revision = _event_revision(event)
             job = self._job(
                 event=event,
                 idempotency_key=key,
                 trigger=JobTrigger.INITIAL,
                 source_fingerprint="pending",
-                due_at=max(now, event.start_at - timedelta(minutes=self.briefing_lead_minutes)),
+                due_at=due_at,
             )
             job.eligibility_reason = decision.reason
             stored, created = self.repository.add_job(job)
             discovered.append(stored)
             if not created:
+                if stored.state is JobState.SCHEDULED and (
+                    stored.due_at != due_at or stored.event_revision != event_revision
+                ):
+                    stored.due_at = due_at
+                    stored.event_revision = event_revision
+                    self.queue.reschedule(
+                        ScheduledTask(
+                            task_id=stored.idempotency_key,
+                            job_id=stored.job_id,
+                            due_at=due_at,
+                        )
+                    )
+                    self.repository.audit(
+                        AuditEntry(
+                            occurred_at=now,
+                            action="event_rescheduled",
+                            job_id=stored.job_id,
+                            event_id=event.event_id,
+                        )
+                    )
                 continue
             self.repository.audit(
                 AuditEntry(
@@ -134,6 +156,7 @@ class BriefingWorkflow:
             job.source_fingerprint = retrieval.fingerprint
             job.missing_sources = retrieval.missing_sources
             previous = self.repository.current_briefing(event.instance_key)
+            published = self.repository.published_briefing(event.instance_key)
             if previous and previous.source_fingerprint == retrieval.fingerprint:
                 job.transition(JobState.READY)
                 self.repository.audit(
@@ -188,7 +211,7 @@ class BriefingWorkflow:
                         briefing_url=f"{self.base_url}/briefings/{briefing_id}",
                         generated_at=self.clock.now(),
                         expected_previous_description=(
-                            previous.calendar_description if previous is not None else None
+                            published.calendar_description if published is not None else None
                         ),
                     )
                     publication_status = publication.status
@@ -294,6 +317,7 @@ class BriefingWorkflow:
             trigger=trigger,
             source_fingerprint=source_fingerprint,
             due_at=due_at,
+            event_revision=_event_revision(event),
         )
 
     def _briefing_id(

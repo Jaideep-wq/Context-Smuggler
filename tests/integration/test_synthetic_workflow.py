@@ -118,6 +118,47 @@ def test_user_edited_calendar_block_is_never_overwritten() -> None:
     assert partial.is_partially_complete
 
 
+def test_failed_publication_never_becomes_the_trusted_calendar_baseline() -> None:
+    demo = runtime()
+    assert asyncio.run(demo.run_autonomous_cycle()) is not None
+    edited_description = demo.workspace.event.description.replace("Prep ready:", "USER EDIT:")
+    demo.workspace.event = replace(demo.workspace.event, description=edited_description)
+
+    first_failure = asyncio.run(demo.simulate_source_change())
+    second_failure = asyncio.run(demo.simulate_source_change())
+
+    assert first_failure is not None
+    assert second_failure is not None
+    assert first_failure.publication_status is PublicationStatus.FAILED
+    assert second_failure.publication_status is PublicationStatus.FAILED
+    assert demo.workspace.event.description == edited_description
+
+
+def test_recurring_event_move_reschedules_its_pending_job() -> None:
+    demo = runtime()
+    original_start = demo.workspace.event.start_at
+    demo.workspace.event = replace(
+        demo.workspace.event,
+        original_start_at=original_start,
+    )
+    first = asyncio.run(demo.workflow.reconcile())[-1]
+    moved_start = original_start + timedelta(hours=2)
+    demo.workspace.event = replace(
+        demo.workspace.event,
+        start_at=moved_start,
+        end_at=demo.workspace.event.end_at + timedelta(hours=2),
+        etag="rescheduled-etag",
+    )
+
+    reconciled = asyncio.run(demo.workflow.reconcile())[-1]
+
+    assert reconciled is first
+    assert reconciled.due_at == moved_start - timedelta(minutes=45)
+    assert demo.queue.next_due_at() == reconciled.due_at
+    assert len(demo.queue) == 1
+    assert demo.repository.audit_entries[-1].action == "event_rescheduled"
+
+
 def test_previously_skipped_event_is_scheduled_after_override_is_removed() -> None:
     demo = runtime()
     original_description = demo.workspace.event.description

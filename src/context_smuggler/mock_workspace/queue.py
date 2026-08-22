@@ -21,6 +21,14 @@ class FakeTaskQueue:
         self._tasks[task.task_id] = task
         return True
 
+    def reschedule(self, task: ScheduledTask) -> bool:
+        """Replace an existing pending task while preserving its stable identity."""
+
+        if task.task_id not in self._tasks:
+            return False
+        self._tasks[task.task_id] = task
+        return True
+
     def pop_due(self, now: datetime) -> tuple[ScheduledTask, ...]:
         due = sorted(
             (task for task in self._tasks.values() if task.due_at <= now),
