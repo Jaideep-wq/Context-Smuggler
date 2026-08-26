@@ -8,7 +8,7 @@ The hackathon MVP is meeting-first. Development, tests, screenshots, and the pub
 
 Milestones 1 and 2 are complete. The project now has a polished, fully local synthetic flow: it discovers an upcoming Apollo meeting, advances a fake clock to T−45, retrieves and ranks fictional Calendar/Gmail/Drive evidence, synthesizes a typed briefing, validates its citations, publishes the owner-private page, and updates one protected Calendar description block. Replays, no-change refreshes, source revisions, partial source outages, unsafe output, and Calendar edit conflicts are covered by deterministic tests.
 
-Google OAuth and the real Calendar adapter begin in Milestone 3. The one-agent Google ADK/Gemini path is implemented and construction-tested, but a live Vertex request still requires a user-provided Google Cloud project and credentials outside the repository.
+Milestone 3 is in progress on the `phase-3` branch. The local implementation now includes server-side Google OAuth, signed owner sessions, CSRF protection, AES-GCM refresh-token encryption, read-only Calendar list/get/recurring-history access, deterministic eligibility, tenant-isolated event links, reconnect handling, manual refresh, disconnect, and a real-event private page. The final live smoke test remains credential-gated and must use a dedicated synthetic Google account. The one-agent Google ADK/Gemini path is construction-tested, but a live Vertex request likewise requires project-owner credentials outside the repository.
 
 See [ROADMAP.md](ROADMAP.md) for progress and [docs/PHASE_1_ROADMAP.md](docs/PHASE_1_ROADMAP.md) for the complete product and architecture plan.
 
@@ -61,8 +61,12 @@ Important current settings:
 | `BRIEFING_LEAD_MINUTES` | Planned first generation time before a meeting. | `45` |
 | `FRESHNESS_LEAD_MINUTES` | Planned final source-change check before a meeting. | `10` |
 | `GEMINI_MODEL` | Model used by the one ADK agent in live model mode. | `gemini-3.5-flash` |
+| `GOOGLE_OAUTH_CLIENT_ID` / `GOOGLE_OAUTH_CLIENT_SECRET` | Web OAuth client credentials, required only in live mode. | empty |
+| `GOOGLE_OAUTH_REDIRECT_URI` | Exact OAuth callback registered with Google. | local callback |
+| `SESSION_SECRET` | Independent signing secret for the owner session. | empty |
+| `TOKEN_ENCRYPTION_KEY` | URL-safe base64 32-byte AES-GCM key for refresh tokens. | empty |
 
-`MODEL_MODE=adk` also requires `GOOGLE_CLOUD_PROJECT` and Vertex credentials available through Application Default Credentials. `MOCK_MODE=false` intentionally fails with a clear message until the real Google adapters are implemented in Milestones 3 and 4.
+`MODEL_MODE=adk` also requires `GOOGLE_CLOUD_PROJECT` and Vertex credentials available through Application Default Credentials. `MOCK_MODE=false` enables the Phase 3 real Calendar path and requires all OAuth/session/token settings. Follow [docs/google-oauth-setup.md](docs/google-oauth-setup.md) for the credential-gated synthetic-account smoke test.
 
 ## Repository layout
 
@@ -86,6 +90,7 @@ tests/
 docs/
   architecture.mmd       architecture diagram source
   privacy-and-data-flow.md
+  google-oauth-setup.md   synthetic-account live smoke-test instructions
 ```
 
 ## Architecture principles

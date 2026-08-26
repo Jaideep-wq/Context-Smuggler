@@ -1,0 +1,279 @@
+"""Authenticated Calendar-only runtime for the Phase 3 live integration."""
+
+from __future__ import annotations
+
+import hashlib
+from collections.abc import Awaitable, Callable
+from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
+from typing import Protocol
+
+from context_smuggler.adapters.calendar_google import CalendarAuthorizationError
+from context_smuggler.auth.crypto import EncryptedToken, TokenCipher, TokenDecryptionError
+from context_smuggler.auth.models import (
+    AuthorizationRequest,
+    ConnectionStatus,
+    OAuthCallbackResult,
+    OAuthConnection,
+    OAuthError,
+    OAuthTokens,
+    ReauthorizationRequired,
+    User,
+)
+from context_smuggler.auth.oauth import CALENDAR_READ_SCOPE
+from context_smuggler.auth.repository import InMemoryIdentityRepository
+from context_smuggler.config import Settings
+from context_smuggler.domain.eligibility import EligibilityDecision, classify_event
+from context_smuggler.domain.models import CalendarEvent
+from context_smuggler.domain.ports import CalendarGateway
+
+
+class OAuthGateway(Protocol):
+    def begin(self, *, redirect_uri: str) -> AuthorizationRequest:
+        """Create one authorization request."""
+
+    async def exchange(
+        self,
+        *,
+        code: str,
+        redirect_uri: str,
+        nonce: str,
+        code_verifier: str,
+    ) -> OAuthCallbackResult:
+        """Exchange one authorization code."""
+
+    async def refresh(self, refresh_token: str) -> OAuthTokens:
+        """Exchange a refresh token for an ephemeral access token."""
+
+    async def revoke(self, refresh_token: str) -> bool:
+        """Best-effort revoke a Google grant."""
+
+
+CalendarFactory = Callable[[Callable[[], Awaitable[str]]], CalendarGateway]
+
+
+@dataclass(frozen=True, slots=True)
+class LiveEventView:
+    event_ref: str
+    owner_id: str
+    event: CalendarEvent
+    eligibility: EligibilityDecision
+    history: tuple[CalendarEvent, ...] = ()
+
+
+class LiveRuntime:
+    def __init__(
+        self,
+        settings: Settings,
+        *,
+        oauth: OAuthGateway,
+        calendar_factory: CalendarFactory,
+        repository: InMemoryIdentityRepository | None = None,
+        cipher: TokenCipher | None = None,
+        now: Callable[[], datetime] | None = None,
+    ) -> None:
+        if settings.mock_mode:
+            raise ValueError("LiveRuntime requires MOCK_MODE=false")
+        if settings.token_encryption_key is None:
+            raise ValueError("LiveRuntime requires TOKEN_ENCRYPTION_KEY")
+        self.settings = settings
+        self.oauth = oauth
+        self.calendar_factory = calendar_factory
+        self.repository = repository or InMemoryIdentityRepository()
+        self.cipher = cipher or TokenCipher(
+            settings.token_encryption_key.get_secret_value(),
+            key_version=settings.token_encryption_key_version,
+        )
+        self._now = now or (lambda: datetime.now(UTC))
+        self._events_by_owner: dict[str, dict[str, LiveEventView]] = {}
+
+    def begin_oauth(self) -> AuthorizationRequest:
+        return self.oauth.begin(redirect_uri=self.settings.oauth_redirect_uri)
+
+    async def complete_oauth(
+        self,
+        *,
+        code: str,
+        nonce: str,
+        code_verifier: str,
+    ) -> User:
+        result = await self.oauth.exchange(
+            code=code,
+            redirect_uri=self.settings.oauth_redirect_uri,
+            nonce=nonce,
+            code_verifier=code_verifier,
+        )
+        if CALENDAR_READ_SCOPE not in result.tokens.granted_scopes:
+            raise OAuthError("Google Calendar read permission was not granted")
+        now = self._now()
+        user_id = "user_" + hashlib.sha256(result.identity.subject.encode()).hexdigest()[:24]
+        connection_id = "google_" + hashlib.sha256(user_id.encode()).hexdigest()[:20]
+        refresh_token = result.tokens.refresh_token
+        existing_user = self.repository.user_for_subject(result.identity.subject)
+        existing = (
+            self.repository.connection(existing_user.user_id) if existing_user is not None else None
+        )
+        if refresh_token is None and existing is not None:
+            refresh_token = self._decrypt_connection(existing)
+        if refresh_token is None:
+            raise OAuthError("Google did not return offline access; reconnect with consent")
+        user = self.repository.upsert_user(
+            User(
+                user_id=user_id,
+                google_subject=result.identity.subject,
+                email=result.identity.email,
+                display_name=result.identity.display_name,
+                created_at=now,
+                last_login_at=now,
+            )
+        )
+        encrypted = self.cipher.encrypt(
+            refresh_token,
+            user_id=user_id,
+            connection_id=connection_id,
+        )
+        self.repository.save_connection(
+            OAuthConnection(
+                connection_id=connection_id,
+                user_id=user_id,
+                status=ConnectionStatus.ACTIVE,
+                granted_scopes=result.tokens.granted_scopes,
+                refresh_token_ciphertext=encrypted.ciphertext,
+                refresh_token_nonce=encrypted.nonce,
+                encryption_key_version=encrypted.key_version,
+                granted_at=now,
+            )
+        )
+        return user
+
+    async def disconnect(self, user_id: str) -> None:
+        connection = self.repository.connection(user_id)
+        if connection is not None and connection.status is not ConnectionStatus.DISCONNECTED:
+            try:
+                refresh_token = self._decrypt_connection(connection)
+            except OAuthError:
+                refresh_token = None
+            if refresh_token is not None:
+                await self.oauth.revoke(refresh_token)
+        self.repository.disconnect(user_id)
+        self._events_by_owner.pop(user_id, None)
+
+    async def discover_events(self, user_id: str) -> tuple[LiveEventView, ...]:
+        calendar = self._calendar(user_id)
+        now = self._now()
+        try:
+            events = await calendar.list_events(
+                starts_after=now,
+                starts_before=now + timedelta(hours=self.settings.calendar_lookahead_hours),
+            )
+        except CalendarAuthorizationError as error:
+            self.repository.mark_reauthorization_required(user_id, "calendar_authorization")
+            raise ReauthorizationRequired("Google Calendar must be reconnected") from error
+        owner_events: dict[str, LiveEventView] = {}
+        for event in events:
+            event_ref = self._event_ref(user_id, event.instance_key)
+            owner_events[event_ref] = LiveEventView(
+                event_ref=event_ref,
+                owner_id=user_id,
+                event=event,
+                eligibility=classify_event(event),
+            )
+        self._events_by_owner[user_id] = owner_events
+        return tuple(sorted(owner_events.values(), key=lambda candidate: candidate.event.start_at))
+
+    async def event_view(
+        self,
+        user_id: str,
+        event_ref: str,
+        *,
+        include_history: bool = True,
+    ) -> LiveEventView | None:
+        view = self._events_by_owner.get(user_id, {}).get(event_ref)
+        if view is None or not include_history or not view.eligibility.eligible:
+            return view
+        calendar = self._calendar(user_id)
+        try:
+            history = tuple(await calendar.list_history(view.event, limit=5))
+        except CalendarAuthorizationError as error:
+            self.repository.mark_reauthorization_required(user_id, "calendar_authorization")
+            raise ReauthorizationRequired("Google Calendar must be reconnected") from error
+        refreshed = LiveEventView(
+            event_ref=view.event_ref,
+            owner_id=view.owner_id,
+            event=view.event,
+            eligibility=view.eligibility,
+            history=history,
+        )
+        self._events_by_owner[user_id][event_ref] = refreshed
+        return refreshed
+
+    async def refresh_event(self, user_id: str, event_ref: str) -> LiveEventView | None:
+        current = self._events_by_owner.get(user_id, {}).get(event_ref)
+        if current is None:
+            return None
+        calendar = self._calendar(user_id)
+        try:
+            event = await calendar.get_event(current.event.event_id)
+        except CalendarAuthorizationError as error:
+            self.repository.mark_reauthorization_required(user_id, "calendar_authorization")
+            raise ReauthorizationRequired("Google Calendar must be reconnected") from error
+        refreshed_ref = self._event_ref(user_id, event.instance_key)
+        refreshed = LiveEventView(
+            event_ref=refreshed_ref,
+            owner_id=user_id,
+            event=event,
+            eligibility=classify_event(event),
+        )
+        owner_events = self._events_by_owner[user_id]
+        owner_events.pop(event_ref, None)
+        owner_events[refreshed_ref] = refreshed
+        return refreshed
+
+    def connection_status(self, user_id: str) -> ConnectionStatus | None:
+        connection = self.repository.connection(user_id)
+        return connection.status if connection is not None else None
+
+    def user(self, user_id: str) -> User | None:
+        return self.repository.user(user_id)
+
+    def _calendar(self, user_id: str) -> CalendarGateway:
+        connection = self.repository.connection(user_id)
+        if connection is None or connection.status is not ConnectionStatus.ACTIVE:
+            raise ReauthorizationRequired("Google Calendar is not connected")
+        refresh_token = self._decrypt_connection(connection)
+
+        async def access_token() -> str:
+            try:
+                refreshed = await self.oauth.refresh(refresh_token)
+            except ReauthorizationRequired:
+                self.repository.mark_reauthorization_required(user_id, "invalid_grant")
+                raise
+            return refreshed.access_token
+
+        return self.calendar_factory(access_token)
+
+    def _decrypt_connection(self, connection: OAuthConnection) -> str:
+        if connection.refresh_token_ciphertext is None or connection.refresh_token_nonce is None:
+            raise ReauthorizationRequired("Google Calendar is not connected")
+        encrypted = EncryptedToken(
+            ciphertext=connection.refresh_token_ciphertext,
+            nonce=connection.refresh_token_nonce,
+            key_version=connection.encryption_key_version,
+        )
+        try:
+            return self.cipher.decrypt(
+                encrypted,
+                user_id=connection.user_id,
+                connection_id=connection.connection_id,
+            )
+        except TokenDecryptionError as error:
+            self.repository.mark_reauthorization_required(
+                connection.user_id,
+                "token_decryption",
+            )
+            raise ReauthorizationRequired("Google Calendar must be reconnected") from error
+
+    @staticmethod
+    def _event_ref(user_id: str, instance_key: str) -> str:
+        value = f"{user_id}|{instance_key}"
+        return "event_" + hashlib.sha256(value.encode()).hexdigest()[:24]

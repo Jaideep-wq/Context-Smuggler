@@ -2,8 +2,9 @@ from pathlib import Path
 
 import pytest
 
-from context_smuggler.composition import LiveProvidersNotConfigured, build_providers
+from context_smuggler.composition import build_live_runtime, build_providers
 from context_smuggler.config import Settings
+from context_smuggler.services.live_runtime import LiveRuntime
 
 
 def test_mock_mode_resolves_checked_in_scenario() -> None:
@@ -21,11 +22,20 @@ def test_unknown_mock_scenario_fails_at_composition() -> None:
         build_providers(settings)
 
 
-def test_live_mode_is_an_explicit_future_boundary() -> None:
-    settings = Settings.model_validate({"MOCK_MODE": False})
+def test_live_mode_builds_without_contacting_google() -> None:
+    settings = Settings.model_validate(
+        {
+            "MOCK_MODE": False,
+            "GOOGLE_OAUTH_CLIENT_ID": "test-client",
+            "GOOGLE_OAUTH_CLIENT_SECRET": "test-secret",
+            "SESSION_SECRET": "test-session-secret",
+            "TOKEN_ENCRYPTION_KEY": "MDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDA=",
+        }
+    )
 
-    with pytest.raises(LiveProvidersNotConfigured, match="Milestones 3 and 4"):
-        build_providers(settings)
+    runtime = build_live_runtime(settings)
+
+    assert isinstance(runtime, LiveRuntime)
 
 
 def test_manifest_stays_inside_repository() -> None:

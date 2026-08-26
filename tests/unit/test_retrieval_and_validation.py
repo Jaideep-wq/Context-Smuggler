@@ -16,7 +16,9 @@ from context_smuggler.services.validation import (
 
 
 async def retrieval_fixture() -> tuple[SyntheticWorkspace, RetrievalResult, MeetingBriefOutput]:
-    workspace = SyntheticWorkspace.load(build_providers(Settings()).manifest_path)
+    workspace = SyntheticWorkspace.load(
+        build_providers(Settings.model_validate({"MOCK_MODE": True})).manifest_path
+    )
     result = await Retriever(workspace).retrieve(workspace.event)
     output = await FakeSynthesizer().synthesize(
         event=workspace.event,
@@ -37,7 +39,9 @@ def test_retrieval_deduplicates_old_revision_and_ranks_current_evidence() -> Non
 
 
 def test_partial_source_failure_is_visible_and_excluded() -> None:
-    workspace = SyntheticWorkspace.load(build_providers(Settings()).manifest_path)
+    workspace = SyntheticWorkspace.load(
+        build_providers(Settings.model_validate({"MOCK_MODE": True})).manifest_path
+    )
     workspace.set_source_failure(EvidenceSource.GMAIL, True)
     result = asyncio.run(Retriever(workspace).retrieve(workspace.event))
 

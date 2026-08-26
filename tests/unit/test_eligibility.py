@@ -1,4 +1,5 @@
 from dataclasses import replace
+from datetime import timedelta
 
 import pytest
 
@@ -10,7 +11,7 @@ from context_smuggler.mock_workspace.scenario import SyntheticWorkspace
 
 
 def event() -> CalendarEvent:
-    providers = build_providers(Settings())
+    providers = build_providers(Settings.model_validate({"MOCK_MODE": True}))
     return SyntheticWorkspace.load(providers.manifest_path).event
 
 
@@ -51,3 +52,13 @@ def test_ineligible_events_are_skipped_deterministically(
 
     assert not decision.eligible
     assert decision.reason is reason
+
+
+def test_last_minute_meeting_remains_eligible() -> None:
+    candidate = replace(
+        event(),
+        start_at=event().start_at - timedelta(minutes=40),
+        end_at=event().end_at - timedelta(minutes=40),
+    )
+
+    assert classify_event(candidate).eligible

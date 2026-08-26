@@ -1,0 +1,381 @@
+import asyncio
+import re
+from collections.abc import Awaitable, Callable
+from dataclasses import replace
+from datetime import UTC, datetime, timedelta
+from typing import cast
+from urllib.parse import parse_qs, urlparse
+
+from fastapi import FastAPI
+from httpx import ASGITransport, AsyncClient, Response
+
+from context_smuggler.app import create_app
+from context_smuggler.auth.models import (
+    AuthorizationRequest,
+    OAuthCallbackResult,
+    OAuthIdentity,
+    OAuthTokens,
+    ReauthorizationRequired,
+)
+from context_smuggler.auth.oauth import CALENDAR_READ_SCOPE
+from context_smuggler.composition import build_providers
+from context_smuggler.config import Settings
+from context_smuggler.domain.models import CalendarEvent, ResponseStatus
+from context_smuggler.domain.ports import CalendarGateway
+from context_smuggler.mock_workspace.scenario import SyntheticWorkspace
+from context_smuggler.services.live_runtime import LiveRuntime
+
+ENCODED_KEY = "MDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDA="
+NOW = datetime(2026, 8, 24, 8, tzinfo=UTC)
+
+
+def live_settings() -> Settings:
+    return Settings.model_validate(
+        {
+            "APP_ENV": "test",
+            "MOCK_MODE": False,
+            "BASE_URL": "http://test",
+            "GOOGLE_OAUTH_CLIENT_ID": "test-client",
+            "GOOGLE_OAUTH_CLIENT_SECRET": "test-secret",
+            "GOOGLE_OAUTH_REDIRECT_URI": "http://test/auth/google/callback",
+            "SESSION_SECRET": "signed-session-secret",
+            "TOKEN_ENCRYPTION_KEY": ENCODED_KEY,
+        }
+    )
+
+
+def live_event() -> CalendarEvent:
+    workspace = SyntheticWorkspace.load(
+        build_providers(Settings.model_validate({"MOCK_MODE": True})).manifest_path
+    )
+    start = NOW + timedelta(hours=5)
+    return replace(
+        workspace.event,
+        event_id="real-synthetic-meeting",
+        start_at=start,
+        end_at=start + timedelta(minutes=45),
+        original_start_at=start,
+        etag='"real-etag"',
+    )
+
+
+class FakeOAuth:
+    def __init__(self) -> None:
+        self.revoked = False
+        self.omit_refresh_token = False
+        self.revocations: list[str] = []
+        self.exchanges: list[tuple[str, str, str]] = []
+
+    def begin(self, *, redirect_uri: str) -> AuthorizationRequest:
+        assert redirect_uri == "http://test/auth/google/callback"
+        return AuthorizationRequest(
+            url=("https://accounts.google.test/authorize?state=state-value&nonce=nonce-value"),
+            state="state-value",
+            nonce="nonce-value",
+            code_verifier="pkce-value",
+        )
+
+    async def exchange(
+        self,
+        *,
+        code: str,
+        redirect_uri: str,
+        nonce: str,
+        code_verifier: str,
+    ) -> OAuthCallbackResult:
+        assert redirect_uri == "http://test/auth/google/callback"
+        self.exchanges.append((code, nonce, code_verifier))
+        return OAuthCallbackResult(
+            identity=OAuthIdentity(
+                subject=f"subject-{code}",
+                email=f"{code}@example.test",
+                display_name=f"Synthetic {code.title()}",
+            ),
+            tokens=OAuthTokens(
+                access_token="initial-access",
+                refresh_token=None if self.omit_refresh_token else f"refresh-{code}",
+                granted_scopes=("openid", CALENDAR_READ_SCOPE),
+                expires_in=3600,
+            ),
+        )
+
+    async def refresh(self, refresh_token: str) -> OAuthTokens:
+        if self.revoked:
+            raise ReauthorizationRequired("renew access")
+        return OAuthTokens(
+            access_token=f"access-for-{refresh_token}",
+            refresh_token=None,
+            granted_scopes=(),
+            expires_in=3600,
+        )
+
+    async def revoke(self, refresh_token: str) -> bool:
+        self.revocations.append(refresh_token)
+        return True
+
+
+class FakeCalendar(CalendarGateway):
+    def __init__(
+        self,
+        access_token: Callable[[], Awaitable[str]],
+        event: CalendarEvent,
+    ) -> None:
+        self.access_token = access_token
+        self.event = event
+
+    async def list_events(
+        self,
+        *,
+        starts_after: datetime,
+        starts_before: datetime,
+    ) -> tuple[CalendarEvent, ...]:
+        assert await self.access_token()
+        assert starts_after == NOW
+        assert starts_before == NOW + timedelta(hours=24)
+        declined = replace(
+            self.event,
+            event_id="declined-event",
+            original_start_at=self.event.original_start_at + timedelta(hours=1)
+            if self.event.original_start_at
+            else None,
+            start_at=self.event.start_at + timedelta(hours=1),
+            end_at=self.event.end_at + timedelta(hours=1),
+            self_response_status=ResponseStatus.DECLINED,
+        )
+        return self.event, declined
+
+    async def get_event(self, event_id: str) -> CalendarEvent:
+        assert await self.access_token()
+        assert event_id == self.event.event_id
+        return replace(self.event, description="Fresh Calendar description", etag='"fresh-etag"')
+
+    async def list_history(
+        self,
+        event: CalendarEvent,
+        *,
+        limit: int,
+    ) -> tuple[CalendarEvent, ...]:
+        assert await self.access_token()
+        assert event.event_id == self.event.event_id
+        assert limit == 5
+        previous_start = event.start_at - timedelta(days=7)
+        return (
+            replace(
+                event,
+                event_id="previous-instance",
+                title="Apollo Launch Review - previous instance",
+                start_at=previous_start,
+                end_at=previous_start + timedelta(minutes=45),
+                original_start_at=previous_start,
+            ),
+        )
+
+
+def build_live_test_app() -> tuple[FastAPI, FakeOAuth]:
+    settings = live_settings()
+    oauth = FakeOAuth()
+    event = live_event()
+    runtime = LiveRuntime(
+        settings,
+        oauth=oauth,
+        calendar_factory=lambda access_token: FakeCalendar(access_token, event),
+        now=lambda: NOW,
+    )
+    return create_app(settings, live_runtime=runtime), oauth
+
+
+async def connect(client: AsyncClient, *, code: str) -> Response:
+    started = await client.get("/auth/google/start", follow_redirects=False)
+    state = parse_qs(urlparse(started.headers["location"]).query)["state"][0]
+    return await client.get(
+        f"/auth/google/callback?state={state}&code={code}",
+        follow_redirects=False,
+    )
+
+
+def csrf_from(response: Response) -> str:
+    match = re.search(r'name="csrf_token" value="([^"]+)"', response.text)
+    assert match is not None
+    return match.group(1)
+
+
+def event_ref_from(response: Response) -> str:
+    match = re.search(r'href="/app/events/(event_[a-f0-9]+)"', response.text)
+    assert match is not None
+    return match.group(1)
+
+
+async def exercise_live_owner_flow() -> tuple[Response, ...]:
+    application, oauth = build_live_test_app()
+    transport = ASGITransport(app=application)
+    async with AsyncClient(transport=transport, base_url="http://test") as owner:
+        root = await owner.get("/", follow_redirects=False)
+        mock_page = await owner.get("/demo")
+        connect_page = await owner.get("/app")
+        callback = await connect(owner, code="owner")
+        app_page = await owner.get(callback.headers["location"])
+        event_ref = event_ref_from(app_page)
+        event_page = await owner.get(f"/app/events/{event_ref}")
+        csrf = csrf_from(event_page)
+        invalid_csrf = await owner.post(
+            f"/app/events/{event_ref}/refresh",
+            data={"csrf_token": "invalid"},
+        )
+        refreshed = await owner.post(
+            f"/app/events/{event_ref}/refresh",
+            data={"csrf_token": csrf},
+            follow_redirects=False,
+        )
+        refreshed_page = await owner.get(refreshed.headers["location"])
+        async with AsyncClient(transport=transport, base_url="http://test") as attendee:
+            copied_link = await attendee.get(f"/app/events/{event_ref}")
+        disconnect = await owner.post(
+            "/auth/disconnect",
+            data={"csrf_token": csrf},
+            follow_redirects=False,
+        )
+        after_disconnect = await owner.get("/app")
+    return (
+        root,
+        mock_page,
+        connect_page,
+        callback,
+        app_page,
+        event_page,
+        invalid_csrf,
+        refreshed_page,
+        copied_link,
+        disconnect,
+        after_disconnect,
+        Response(200, json={"revocations": oauth.revocations}),
+    )
+
+
+def test_live_owner_flow_is_private_read_only_and_disconnects() -> None:
+    (
+        root,
+        mock_page,
+        connect_page,
+        callback,
+        app_page,
+        event_page,
+        invalid_csrf,
+        refreshed_page,
+        copied_link,
+        disconnect,
+        after_disconnect,
+        revocations,
+    ) = asyncio.run(exercise_live_owner_flow())
+
+    assert root.headers["location"] == "/app"
+    assert mock_page.status_code == 404
+    assert "Connect Calendar" in connect_page.text
+    assert callback.status_code == 303
+    assert "Apollo Launch Review" in app_page.text
+    assert "Skipped · declined" in app_page.text
+    assert "Previous instances" in event_page.text
+    assert "previous instance" in event_page.text
+    assert "Calendar remains read-only" in event_page.text
+    assert invalid_csrf.status_code == 403
+    assert "Fresh Calendar description" in refreshed_page.text
+    assert copied_link.status_code == 403
+    assert disconnect.status_code == 303
+    assert "Connect Calendar" in after_disconnect.text
+    assert revocations.json()["revocations"] == ["refresh-owner"]
+
+
+async def exercise_state_and_tenant_isolation() -> tuple[Response, Response, Response]:
+    application, _ = build_live_test_app()
+    transport = ASGITransport(app=application)
+    async with AsyncClient(transport=transport, base_url="http://test") as first:
+        await first.get("/auth/google/start")
+        bad_state = await first.get(
+            "/auth/google/callback?state=wrong&code=owner",
+            follow_redirects=False,
+        )
+        replay = await first.get(
+            "/auth/google/callback?state=state-value&code=owner",
+            follow_redirects=False,
+        )
+    async with AsyncClient(transport=transport, base_url="http://test") as owner:
+        callback = await connect(owner, code="owner")
+        owner_page = await owner.get(callback.headers["location"])
+        owner_ref = event_ref_from(owner_page)
+    async with AsyncClient(transport=transport, base_url="http://test") as second:
+        callback = await connect(second, code="second")
+        await second.get(callback.headers["location"])
+        cross_user = await second.get(f"/app/events/{owner_ref}")
+    return bad_state, replay, cross_user
+
+
+def test_oauth_state_is_one_time_and_event_refs_are_tenant_isolated() -> None:
+    bad_state, replay, cross_user = asyncio.run(exercise_state_and_tenant_isolation())
+
+    assert bad_state.status_code == 400
+    assert replay.status_code == 400
+    assert cross_user.status_code == 404
+
+
+def test_revoked_refresh_token_sets_clear_reconnect_state() -> None:
+    async def exercise() -> Response:
+        application, oauth = build_live_test_app()
+        transport = ASGITransport(app=application)
+        async with AsyncClient(transport=transport, base_url="http://test") as client:
+            callback = await connect(client, code="owner")
+            await client.get(callback.headers["location"])
+            oauth.revoked = True
+            return await client.get("/app")
+
+    page = asyncio.run(exercise())
+
+    assert page.status_code == 200
+    assert "authorization expired or was revoked" in page.text
+    assert "Reconnect Calendar" in page.text
+
+
+def test_live_session_cookie_is_http_only_and_same_site() -> None:
+    async def exercise() -> str:
+        application, _ = build_live_test_app()
+        transport = ASGITransport(app=application)
+        async with AsyncClient(transport=transport, base_url="http://test") as client:
+            response = await client.get("/auth/google/start", follow_redirects=False)
+            return response.headers["set-cookie"]
+
+    cookie = asyncio.run(exercise()).lower()
+
+    assert "context_smuggler_session=" in cookie
+    assert "httponly" in cookie
+    assert "samesite=lax" in cookie
+    assert "max-age=28800" in cookie
+
+
+def test_live_pages_send_browser_security_headers() -> None:
+    async def exercise() -> Response:
+        application, _ = build_live_test_app()
+        transport = ASGITransport(app=application)
+        async with AsyncClient(transport=transport, base_url="http://test") as client:
+            return await client.get("/app")
+
+    response = asyncio.run(exercise())
+
+    assert "default-src 'self'" in response.headers["content-security-policy"]
+    assert "frame-ancestors 'none'" in response.headers["content-security-policy"]
+    assert response.headers["referrer-policy"] == "no-referrer"
+    assert response.headers["x-content-type-options"] == "nosniff"
+    assert response.headers["x-frame-options"] == "DENY"
+
+
+def test_missing_offline_token_does_not_create_an_orphan_user() -> None:
+    async def exercise() -> tuple[Response, LiveRuntime]:
+        application, oauth = build_live_test_app()
+        oauth.omit_refresh_token = True
+        transport = ASGITransport(app=application)
+        async with AsyncClient(transport=transport, base_url="http://test") as client:
+            callback = await connect(client, code="owner")
+        return callback, cast(LiveRuntime, application.state.runtime)
+
+    callback, runtime = asyncio.run(exercise())
+
+    assert callback.status_code == 400
+    assert "offline access" in callback.text
+    assert runtime.repository.user_for_subject("subject-owner") is None

@@ -1,0 +1,89 @@
+{% extends "base.html" %}
+{% block title %}{{ view.event.title or "Calendar event" }} · Context Smuggler{% endblock %}
+{% block content %}
+<a class="back-link" href="/app">← Upcoming meetings</a>
+<section class="brief-header">
+  <div>
+    <p class="eyebrow">Owner-private Calendar context</p>
+    <h1>{{ view.event.title or "Private or untitled event" }}</h1>
+    <p class="hero-copy">This page is available only to the signed-in Google account. Calendar remains read-only in Milestone 3.</p>
+  </div>
+  <div class="status-stack">
+    {% if view.eligibility.eligible %}
+    <span class="badge badge-ready">Eligible meeting</span>
+    <span>Ready for Calendar-backed preparation</span>
+    {% else %}
+    <span class="badge badge-partial">Skipped</span>
+    <span>{{ view.eligibility.reason.value|replace("_", " ") }}</span>
+    {% endif %}
+  </div>
+</section>
+
+<div class="brief-layout">
+  <article class="card brief-main">
+    <section class="brief-section">
+      <h2>Why this meeting exists</h2>
+      {% if view.event.description %}
+      <p class="event-description">{{ view.event.description }}</p>
+      {% else %}
+      <p class="empty">Calendar contains no visible description. Context Smuggler will not infer one.</p>
+      {% endif %}
+    </section>
+
+    <section class="brief-section">
+      <h2>Who is attending</h2>
+      <ul class="claim-list">
+        {% for attendee in view.event.attendees %}
+        <li>
+          <p>{{ attendee.display_name or attendee.email }}</p>
+          <span class="citation">{{ attendee.response_status.value }}</span>
+          {% if attendee.is_self %}<span class="confidence">You</span>{% endif %}
+        </li>
+        {% else %}
+        <li class="empty">No attendee details are visible, so this event is not treated as a meeting.</li>
+        {% endfor %}
+      </ul>
+    </section>
+
+    <section class="brief-section">
+      <h2>Previous instances</h2>
+      <ul class="claim-list">
+        {% for previous in view.history %}
+        <li>
+          <p>{{ previous.title or "Untitled prior instance" }}</p>
+          <span class="citation">{{ previous.start_at.strftime("%d %b %Y · %H:%M %Z") }}</span>
+        </li>
+        {% else %}
+        <li class="empty">No prior recurring instances were returned by Calendar.</li>
+        {% endfor %}
+      </ul>
+    </section>
+
+    <section class="brief-section">
+      <h2>Source coverage</h2>
+      <div class="coverage"><span>Calendar connected</span><span>Gmail deferred to Milestone 4</span><span>Drive deferred to Milestone 4</span></div>
+      <p class="fine-print">Every fact on this page comes directly from the current Calendar event or its prior visible instances. No model-generated claim is presented as a completed briefing yet.</p>
+    </section>
+  </article>
+
+  <aside class="brief-sidebar">
+    <section class="card">
+      <h2>Event details</h2>
+      <dl class="event-meta event-meta-single">
+        <div><dt>Starts</dt><dd>{{ view.event.start_at.strftime("%d %b · %H:%M %Z") }}</dd></div>
+        <div><dt>Your RSVP</dt><dd>{{ view.event.self_response_status.value }}</dd></div>
+        <div><dt>Visibility</dt><dd>{{ view.event.visibility }}</dd></div>
+      </dl>
+      <a class="citation" href="{{ view.event.source_url }}" target="_blank" rel="noopener noreferrer">Open in Google Calendar</a>
+    </section>
+    <section class="card controls">
+      <h2>Manual refresh</h2>
+      <p class="fine-print">Re-read this event and re-run deterministic eligibility. No Calendar fields are changed.</p>
+      <form method="post" action="/app/events/{{ view.event_ref }}/refresh">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+        <button class="button primary" type="submit">Refresh event</button>
+      </form>
+    </section>
+  </aside>
+</div>
+{% endblock %}
