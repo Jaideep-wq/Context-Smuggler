@@ -20,7 +20,11 @@ from context_smuggler.auth.models import (
 from context_smuggler.auth.oauth import CALENDAR_READ_SCOPE
 from context_smuggler.composition import build_providers
 from context_smuggler.config import Settings
-from context_smuggler.domain.models import CalendarEvent, ResponseStatus
+from context_smuggler.domain.models import (
+    CalendarEvent,
+    EventStatus,
+    ResponseStatus,
+)
 from context_smuggler.domain.ports import CalendarGateway
 from context_smuggler.mock_workspace.scenario import SyntheticWorkspace
 from context_smuggler.services.live_runtime import LiveRuntime
@@ -135,6 +139,7 @@ class FakeCalendar(CalendarGateway):
         declined = replace(
             self.event,
             event_id="declined-event",
+            title="Declined Apollo Launch Review",
             original_start_at=self.event.original_start_at + timedelta(hours=1)
             if self.event.original_start_at
             else None,
@@ -142,7 +147,30 @@ class FakeCalendar(CalendarGateway):
             end_at=self.event.end_at + timedelta(hours=1),
             self_response_status=ResponseStatus.DECLINED,
         )
-        return self.event, declined
+        cancelled = replace(
+            self.event,
+            event_id="cancelled-event",
+            title="Cancelled Apollo Launch Review",
+            original_start_at=self.event.original_start_at + timedelta(hours=2)
+            if self.event.original_start_at
+            else None,
+            start_at=self.event.start_at + timedelta(hours=2),
+            end_at=self.event.end_at + timedelta(hours=2),
+            status=EventStatus.CANCELLED,
+        )
+        solo = replace(
+            self.event,
+            event_id="solo-event",
+            title="Submit hackathon project",
+            description="Finish the Devpost submission checklist.",
+            original_start_at=self.event.original_start_at + timedelta(hours=3)
+            if self.event.original_start_at
+            else None,
+            start_at=self.event.start_at + timedelta(hours=3),
+            end_at=self.event.end_at + timedelta(hours=3),
+            attendees=(),
+        )
+        return self.event, declined, cancelled, solo
 
     async def get_event(self, event_id: str) -> CalendarEvent:
         assert await self.access_token()
@@ -156,8 +184,9 @@ class FakeCalendar(CalendarGateway):
         limit: int,
     ) -> tuple[CalendarEvent, ...]:
         assert await self.access_token()
-        assert event.event_id == self.event.event_id
         assert limit == 5
+        if event.event_id != self.event.event_id:
+            return ()
         previous_start = event.start_at - timedelta(days=7)
         return (
             replace(
@@ -195,6 +224,16 @@ async def connect(client: AsyncClient, *, code: str) -> Response:
 
 def csrf_from(response: Response) -> str:
     match = re.search(r'name="csrf_token" value="([^"]+)"', response.text)
+    assert match is not None
+    return match.group(1)
+
+
+def event_ref_for(response: Response, title: str) -> str:
+    match = re.search(
+        rf"<h2>{re.escape(title)}</h2>.*?href=\"/app/events/(event_[a-f0-9]+)\"",
+        response.text,
+        flags=re.DOTALL,
+    )
     assert match is not None
     return match.group(1)
 
@@ -272,8 +311,14 @@ def test_live_owner_flow_is_private_read_only_and_disconnects() -> None:
     assert "Connect Calendar" in connect_page.text
     assert callback.status_code == 303
     assert "Apollo Launch Review" in app_page.text
-    assert "Skipped · declined" in app_page.text
-    assert "Previous instances" in event_page.text
+    assert "Declined · briefing available" in app_page.text
+    assert "Cancelled · briefing available" in app_page.text
+    assert "Solo or personal event" in app_page.text
+    assert "Owner-private event briefing" in event_page.text
+    assert "Why this event matters" in event_page.text
+    assert "Some sources are unavailable or not connected" in event_page.text
+    assert "this is not labeled “no context.”" in event_page.text
+    assert "Calendar · Apollo Launch Review" in event_page.text
     assert "previous instance" in event_page.text
     assert "Calendar remains read-only" in event_page.text
     assert invalid_csrf.status_code == 403
@@ -306,6 +351,33 @@ async def exercise_state_and_tenant_isolation() -> tuple[Response, Response, Res
         await second.get(callback.headers["location"])
         cross_user = await second.get(f"/app/events/{owner_ref}")
     return bad_state, replay, cross_user
+
+
+def test_solo_cancelled_and_declined_events_open_generated_private_briefings() -> None:
+    async def exercise() -> tuple[Response, Response, Response]:
+        application, _ = build_live_test_app()
+        transport = ASGITransport(app=application)
+        async with AsyncClient(transport=transport, base_url="http://test") as client:
+            callback = await connect(client, code="owner")
+            app_page = await client.get(callback.headers["location"])
+            solo_ref = event_ref_for(app_page, "Submit hackathon project")
+            cancelled_ref = event_ref_for(app_page, "Cancelled Apollo Launch Review")
+            declined_ref = event_ref_for(app_page, "Declined Apollo Launch Review")
+            return (
+                await client.get(f"/app/events/{solo_ref}"),
+                await client.get(f"/app/events/{cancelled_ref}"),
+                await client.get(f"/app/events/{declined_ref}"),
+            )
+
+    solo_page, cancelled_page, declined_page = asyncio.run(exercise())
+
+    assert "Solo or personal event" in solo_page.text
+    assert "No attendees are listed" in solo_page.text
+    assert "Submit hackathon project" in solo_page.text
+    assert "Cancelled event" in cancelled_page.text
+    assert "No evidence-backed cancellation reason" in cancelled_page.text
+    assert "Declined event" in declined_page.text
+    assert "No evidence-backed decline reason" in declined_page.text
 
 
 def test_oauth_state_is_one_time_and_event_refs_are_tenant_isolated() -> None:

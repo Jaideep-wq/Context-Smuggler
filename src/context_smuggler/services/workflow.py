@@ -179,6 +179,31 @@ class BriefingWorkflow:
                 retrieval=retrieval,
                 job_id=job.job_id,
             )
+            latest_after_synthesis = self.workspace.event
+            latest_after_synthesis_decision = classify_event(latest_after_synthesis)
+            if (
+                _event_revision(latest_after_synthesis) != _event_revision(event)
+                and latest_after_synthesis_decision.eligible
+                and not latest_after_synthesis_decision.calendar_publishable
+            ):
+                self.repository.audit(
+                    AuditEntry(
+                        occurred_at=self.clock.now(),
+                        action="status_changed_during_synthesis",
+                        job_id=job.job_id,
+                        event_id=latest_after_synthesis.event_id,
+                        reason_code=latest_after_synthesis_decision.reason.value,
+                    )
+                )
+                event = latest_after_synthesis
+                retrieval = await self.retriever.retrieve(event)
+                job.source_fingerprint = retrieval.fingerprint
+                job.missing_sources = retrieval.missing_sources
+                output = await self.synthesizer.synthesize(
+                    event=event,
+                    retrieval=retrieval,
+                    job_id=job.job_id,
+                )
             validated = validate_briefing(
                 output,
                 retrieval.evidence,
@@ -205,7 +230,17 @@ class BriefingWorkflow:
                 return None
 
             calendar_description = latest_event.description
-            if _event_revision(latest_event) != _event_revision(event):
+            if not latest_decision.calendar_publishable:
+                self.repository.audit(
+                    AuditEntry(
+                        occurred_at=self.clock.now(),
+                        action="calendar_publication_suppressed",
+                        job_id=job.job_id,
+                        event_id=latest_event.event_id,
+                        reason_code=latest_decision.reason.value,
+                    )
+                )
+            elif _event_revision(latest_event) != _event_revision(event):
                 publication_status = PublicationStatus.FAILED
             else:
                 try:

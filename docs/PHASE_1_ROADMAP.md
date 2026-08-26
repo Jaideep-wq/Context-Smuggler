@@ -1,6 +1,6 @@
 # Context Smuggler — Phase 1 Product and Engineering Roadmap
 
-**Status:** Approved implementation roadmap; Milestones 1–2 complete, Milestone 3 in progress
+**Status:** Approved implementation roadmap; Milestones 1–2 complete, Milestone 3 reopened and in progress
 **Plan date:** 2026-08-15 (Asia/Calcutta)  
 **Hackathon:** [All Things Agentic Hackathon](https://allthingsagentichackathon.devpost.com/)  
 **Recommended track:** **The Taskmaster**  
@@ -17,7 +17,7 @@
 
 Build a Python modular monolith on Cloud Run: FastAPI serves a small private web UI and internal worker endpoints; Cloud Scheduler runs a five-minute reconciliation tick; Cloud Tasks dispatches idempotent per-event work; Firestore stores job state, minimized evidence metadata, citations, and briefing versions; Secret Manager protects application secrets; a single Google ADK agent using Gemini 3.5 Flash on Vertex AI makes bounded semantic retrieval and synthesis decisions. Deterministic application code owns eligibility, scheduling, state transitions, retries, authorization, deduplication, claim validation, and publishing.
 
-Every Google Calendar item is technically an event, but the hackathon MVP prepares only meeting-like events, normally with attendees. Deterministic eligibility runs before retrieval or any model call and skips cancelled, declined, system, routine, and no-context entries. Actionable personal-event briefings remain a stretch feature after the meeting workflow is complete and reliable.
+The hackathon MVP remains meeting-first, but meaningful timed events do not require attendees to enter retrieval. Cancelled and declined events receive owner-private status-aware briefings and never receive Calendar description publication. Deterministic eligibility still skips explicit `#nobrief`, system, all-day, and obviously routine entries. `No context found` is a post-retrieval outcome only when every enabled source completed successfully and returned no useful evidence; disconnected or failed sources produce partial coverage instead. Complex personal planning and specialized schemas remain stretch work.
 
 The MVP surfaces a briefing by updating a clearly delimited, app-managed block in the original Google Calendar event description. That block contains a short summary and an authenticated link to the detailed briefing page. The detailed page is stored as structured Firestore data and rendered by FastAPI after an ownership check. Because event descriptions or calendars can be shared, the short Calendar summary must always be disclosure-safe; only the linked detailed page remains private. The publisher updates only event copies the authenticated user can edit, preserves all description text outside its block, and never changes attendees, time, conferencing, reminders, or other event fields. [Google Calendar shared event properties](https://developers.google.com/workspace/calendar/api/concepts/inviting-attendees-to-events)
 
@@ -156,14 +156,14 @@ Secondary later: founders, account managers, recruiters, consultants, and resear
 
 1. The user signs in and grants Calendar event read/write access after a clear warning that generated summary text may be visible to attendees or anyone who can view the user’s calendar. Gmail and Drive are requested incrementally with clear explanations.
 2. The service periodically reconciles the next 24 hours of Calendar events.
-3. Deterministic policy classifies each event as an eligible meeting or skipped, records the reason, and schedules eligible meetings for T−45.
+3. Deterministic policy classifies each event as an eligible briefing candidate or skipped, records the reason, and schedules candidates for T−45. Attendees are a retrieval signal, not an eligibility requirement.
 4. At due time, the worker collects Calendar signals, attendees, previous instances, direct attachments, Gmail threads, and Drive documents under strict budgets.
 5. The agent chooses bounded follow-up searches and synthesizes the typed meeting briefing from normalized evidence.
 6. Deterministic validators check schema, citations, ownership, source IDs, and event freshness.
-7. The service publishes a private detailed page and inserts or replaces one labeled Context Smuggler block when the user’s event copy is editable; publication failure leaves the page available and marks the result `PARTIALLY_COMPLETE`.
+7. The service publishes a private detailed page and, for active non-declined events only, inserts or replaces one labeled Context Smuggler block when the event copy is editable; publication failure leaves the page available and marks the result `PARTIALLY_COMPLETE`.
 8. Meeting freshness is checked at T−10. Material changes trigger one refresh; unchanged fingerprints cause no model call.
 9. The user opens the event in Calendar, reads the short disclosure-safe summary, and follows the owner-authenticated link for private citations/details. The detailed page shows classification, eligibility reason, source coverage, and manual refresh.
-10. Cancellation, decline, revocation, permission loss, and errors are handled without changing any event field outside the managed block.
+10. Cancellation and decline trigger a fresh private status briefing, evidence search for a possible reason, and suppression of Calendar publication. Revocation, permission loss, and errors remain explicit partial or reconnect states.
 
 ## 2.7 Functional requirements
 
@@ -175,7 +175,7 @@ Secondary later: founders, account managers, recruiters, consultants, and resear
 | FR-04 | Extract title, description, attendees, organizer, attachments, links, recurrence, timing, RSVP, visibility, and prior-instance signals. | Must |
 | FR-05 | Retrieve Calendar history, Gmail messages/threads, Drive files/content, and direct attachments through the user’s permissions. | Must |
 | FR-06 | Normalize, deduplicate, rank, cap, and record evidence provenance. | Must |
-| FR-07 | Generate the typed `MEETING_BRIEF` schema with all applicable meeting sections. | Must |
+| FR-07 | Generate the typed briefing schema with all applicable event sections; attendees may be empty. | Must |
 | FR-08 | Require citations for factual claims and validate cited IDs against supplied evidence. | Must |
 | FR-09 | Render a private per-event briefing page with direct source links. | Must |
 | FR-10 | Insert or replace a short summary and private-page link inside one clearly labeled managed block in the original event description. | Must |
@@ -187,11 +187,12 @@ Secondary later: founders, account managers, recruiters, consultants, and resear
 | FR-16 | Show generation status/history and citation previews without exposing raw source content. | Should |
 | FR-17 | Calendar Workspace add-on event card. | Should/stretch |
 | FR-18 | Optional Notion publication per user. | Stretch |
-| FR-19 | Deterministically classify every discovered item before retrieval as an eligible meeting or skipped, with an eligibility/skip reason. | Must |
+| FR-19 | Deterministically classify every discovered item before retrieval as an eligible briefing candidate or skipped; no-attendee, cancelled, and declined events remain candidates. | Must |
 | FR-20 | Honor `#nobrief` as an unconditional skip override. | Must |
 | FR-21 | Generate meetings at T−45, publish by T−30, and run the revision-gated freshness check at T−10. | Must |
 | FR-22 | Show briefing type, trigger rule, user override, eligibility reason, and skip reason in the private UI. | Must |
-| FR-23 | Add `PERSONAL_EVENT_BRIEF`, `#brief`, and personal timing/retrieval rules only as a stretch feature after the meeting MVP passes. | Stretch |
+| FR-23 | Reserve `No context found` for attempts in which every enabled source succeeded and produced no useful evidence; otherwise show unavailable or partial coverage. | Must |
+| FR-24 | Add specialized personal schemas, `#brief`, and personal timing/retrieval rules only as a stretch feature after the meeting MVP passes. | Stretch |
 
 ## 2.8 Non-functional requirements
 
@@ -212,17 +213,17 @@ The product succeeds when an eligible meeting moves autonomously from Calendar d
 
 1. One user can complete OAuth in test mode and connect Calendar, Gmail, and Drive independently.
 2. A newly created eligible event is discovered and deterministically classified within one scheduler interval; skipped entries record a reason without invoking the model.
-3. An eligible meeting produces `MEETING_BRIEF` by T−30 with all applicable sections or an explicit “not enough evidence” state.
+3. An eligible event produces a private briefing by T−30 with all applicable sections; zero attendees is valid and missing evidence is reported explicitly.
 4. Every factual claim links to at least one Calendar/Gmail/Drive evidence record that was actually supplied to the model.
 5. The original description changes only inside the labeled Context Smuggler block; pre-existing text and every non-description field remain unchanged.
 6. Exactly one managed summary block exists per eligible editable event instance, and its link requires the authenticated owner.
 7. A duplicate scheduler/task invocation is harmless.
 8. An event edit during generation prevents stale publication and queues one replacement job.
 9. Gmail or Drive failure yields a usable partial briefing when sufficient other evidence exists.
-10. Cancelled or declined events have pending jobs cancelled; the managed block is removed only when the app still has permission and can prove it owns the exact block being removed.
+10. Cancelled or declined events receive a fresh private status briefing, search connected sources for an evidence-backed reason, never invent a reason, and never publish a Calendar description block; an older owned block is removed only under the normal ownership and conflict guards.
 11. The mock acceptance test runs without Google credentials or network access.
 12. A deployed acceptance run leaves privacy-safe evidence in Cloud Logging/Trace and Firestore.
-13. `Gym`, birthdays, holidays, focus time, out-of-office, working-location events, no-attendee routine entries, declined events, cancelled events, and `#nobrief` fixtures are skipped before retrieval/model use.
+13. `Gym`, birthdays, holidays, focus time, out-of-office, working-location, all-day, and `#nobrief` fixtures are skipped before retrieval/model use; meaningful no-attendee, declined, and cancelled fixtures proceed to private briefing generation.
 14. Calendar publication failure leaves the authenticated private briefing readable with `PARTIALLY_COMPLETE` status.
 
 ---
@@ -233,7 +234,7 @@ The product succeeds when an eligible meeting moves autonomously from Calendar d
 
 - Server-side Google sign-in/OAuth with test users and incremental source connections.
 - Calendar discovery and eligibility policy.
-- Deterministic meeting eligibility or skip policy, `#nobrief`, and visible reasons.
+- Deterministic event eligibility or skip policy, including no-attendee eligibility, private cancelled/declined handling, `#nobrief`, and visible reasons.
 - Meeting scheduling at T−45, publication by T−30, and revision-gated T−10 freshness.
 - Calendar, Gmail, and Drive adapters; Calendar history and direct attachments.
 - Evidence normalization, deduplication, deterministic baseline ranking, and bounded Gemini reranking/follow-up search.
@@ -302,16 +303,16 @@ This slice is Milestone 2 and must be demoable before live Google integration. R
 |---|---|---|
 | How the briefing appears from Calendar | A short summary and authenticated private-page link inside a clearly labeled `Context Smuggler Brief` block at the end of the original event description. | This follows the user’s chosen direct Calendar experience. The block or calendar may be shared, so it contains only synthetic/demo-safe or disclosure-safe summary text—not private evidence, citations, relationship history, sensitive logistics, or conclusions. [Shared event properties](https://developers.google.com/workspace/calendar/api/concepts/inviting-attendees-to-events) |
 | Where details live | Firestore structured record rendered by a private FastAPI page. | Best combination of job state, typed citations, versioning, authorization, GCP proof, and UI control. |
-| Classification and eligibility | Deterministic code identifies eligible normal meetings, normally with attendees, before retrieval/model use. Cancelled, declined, system, `#nobrief`, routine, and no-context entries skip. | Avoids model spend and fabricated usefulness for Calendar noise. Personal-event classification is stretch work. |
+| Classification and eligibility | Deterministic code identifies briefing candidates before retrieval/model use. Attendees are optional; cancelled and declined events generate private-only status briefs. System, all-day, `#nobrief`, and routine entries skip. `No context` is decided only after retrieval. | Preserves useful context for solo/status events while keeping noisy system entries and model authority bounded. |
 | When generated | Meetings generate at T−45, publish by T−30, and run a revision-gated preflight at T−10; new meetings inside 45 minutes use the bounded last-minute path. | One clear schedule makes the meeting MVP easier to demonstrate and harden. |
 | Manual refresh | Button on detailed page; status appears immediately; request has an idempotency key derived from event version and a short coalescing window. | Useful but secondary to autonomy. The managed Calendar block links to this page. |
 | Update detection | MVP: event fingerprint each tick plus stored source revision checks at T−10. Should-have: Calendar push notification as hint plus incremental sync. | Calendar push messages contain no changed resource body, channels expire, and renewal is manual, so scheduled reconciliation remains the correctness path. [Push notifications](https://developers.google.com/workspace/calendar/api/guides/push) |
 | User not organizer | Generate the private detailed page, but do not promise publication into the organizer’s shared description. If the user’s calendar copy is writable, a managed block may affect only that copy and can later be overwritten by organizer changes; otherwise mark publication `PARTIALLY_COMPLETE` with a clear permission message. | Google documents that organizer-copy shared fields propagate to attendees, while attendee edits to shared fields generally remain on that attendee’s copy and may be lost. The MVP never escalates permissions or creates a fallback event. [Event propagation](https://developers.google.com/workspace/calendar/api/concepts/inviting-attendees-to-events) |
 | Recurring events | One briefing/job per instance keyed by `recurringEventId + originalStartTime`; prior instances are high-value meeting evidence. | A moved instance remains identifiable by `originalStartTime`. [Recurring events](https://developers.google.com/workspace/calendar/api/guides/recurringevents) |
-| Cancelled events | Cancel pending work; stop publication; conditionally remove only the exact managed block if ownership hash and current event version match; retain a minimized cancelled job record for seven days, then delete. | Prevents deleting user edits or another tool’s text while preserving short operational diagnosis. |
-| Declined events | Skip by default and conditionally remove only the exact managed block. Reaccepted instances return to discovery. | A user who declined generally does not need preparation. |
+| Cancelled events | Generate or refresh an owner-private status brief, search connected sources for an evidence-backed reason, and suppress Calendar publication. Never infer a reason without cited evidence. Conditionally remove an older exact owned block only when all ownership/version guards pass. | Preserves useful diagnosis without publishing stale text or deleting user edits. |
+| Declined events | Generate or refresh an owner-private status brief, search connected sources for an evidence-backed reason, suppress Calendar publication, and conditionally remove only the exact owned block. Reaccepted instances return to the normal publishable flow. | A decline can carry useful context while remaining unsafe to write back to the shared event. |
 | Tentative events | Generate normally if ≥30 minutes away; otherwise use last-minute policy. | Tentative still represents likely attendance. |
-| Private events | Process only details actually visible to the authenticated user. If the API exposes only opaque busy data, skip as insufficient context. Do not publish a description summary unless it is explicitly safe for every attendee who can view that event. | Never infer hidden details; Calendar’s `private` visibility is not an owner-only briefing channel for invited attendees. |
+| Private events | Process only details actually visible to the authenticated user. If Calendar exposes only opaque busy data, continue bounded retrieval across other enabled sources and show partial or no-context status according to source outcomes. Do not publish a description summary unless it is explicitly safe for every viewer. | Never infer hidden details; Calendar `private` visibility is not an owner-only briefing channel for invited attendees. |
 | All-day events | Skip in the meeting MVP. | Avoids birthdays, holidays, working-location entries, and timing complexity. Actionable all-day personal events are stretch work. |
 | Last-minute events | If 5–45 minutes away, run immediately with reduced candidate/model budgets; if <5 minutes, publish a minimal managed block only after validation and continue enrichment only if useful before start. | Gives a safe answer without bypassing mutation and privacy checks. |
 | Past events | No new preparation after start. Existing page becomes historical; source refresh stops. | Controls spend and scope. |
@@ -320,26 +321,26 @@ This slice is Milestone 2 and must be demoable before live Google integration. R
 
 ## 4.1 Deterministic event-classification policy
 
-The meeting MVP policy runs before evidence retrieval, scheduling, or model invocation and records `event_classification`, `briefing_type`, `eligibility_reason`, `skip_reason`, `trigger_rule`, and `user_override`.
+The meeting-first MVP policy runs before scheduling and records `event_classification`, `eligibility_reason`, `skip_reason`, and `user_override`. Absence of attendees or useful Calendar text never proves that no context exists; retrieval must run first for eligible candidates.
 
 Evaluation order:
 
-1. If cancelled, skip `CANCELLED`.
-2. If the authenticated user declined, skip `USER_DECLINED`.
-3. If the title or user-authored description contains the exact `#nobrief` tag, skip `USER_NOBRIEF`; this wins over every other rule.
-4. Skip birthdays, holidays, working-location, out-of-office, and focus-time event types by default.
-5. For normal events with attendees, classify `MEETING_BRIEF` unless another preceding skip rule applies.
-6. Skip no-attendee events, all-day entries, and obviously routine entries such as lunch, gym, commute, and generic reminders in the meeting MVP.
-7. If meeting intent remains ambiguous, skip rather than asking the model to decide.
+1. If the title or user-authored description contains the exact `#nobrief` tag, skip `USER_NOBRIEF`; this wins over every other rule.
+2. Skip birthdays, holidays, working-location, out-of-office, and focus-time event types by default.
+3. If cancelled, classify `CANCELLED_PRIVATE_BRIEF`; retrieve and synthesize, but forbid Calendar publication.
+4. If the authenticated user declined, classify `DECLINED_PRIVATE_BRIEF`; retrieve and synthesize, but forbid Calendar publication.
+5. Skip all-day entries and obviously routine entries such as lunch, gym, and commute in the meeting-first MVP.
+6. Otherwise classify the timed event as a briefing candidate. Attendees improve retrieval but are not required.
+7. Decide `NO_CONTEXT_FOUND` only after every enabled source returns successfully with no useful evidence. Any disconnected, unauthorized, timed-out, or failed source yields partial/unavailable coverage instead.
 
 Representative outcomes:
 
 | Classification | Examples |
 |---|---|
-| Eligible `MEETING_BRIEF` | Product review; customer call; interview; recurring team sync. |
-| Normally skipped | Birthday; holiday; working location; out of office; focus time; lunch; gym; empty reminder. |
+| Eligible briefing | Product review; customer call; interview; recurring team sync; meaningful timed solo reminder; cancelled or declined status review (private-only). |
+| Normally skipped | Birthday; holiday; working location; out of office; focus time; all-day entry; lunch; gym; `#nobrief`. |
 
-Stretch: add `PERSONAL_EVENT_BRIEF` only after the meeting release gate passes. It may support explicit `#brief`, deadlines, appointments, reservations, preparation tasks, and travel while reusing the same permissions, citations, privacy, and conflict-safe publishing controls.
+Stretch: add specialized `PERSONAL_EVENT_BRIEF` behavior only after the meeting release gate passes. It may support explicit `#brief`, all-day deadlines, appointments, reservations, preparation tasks, travel, and different timing while reusing the same permissions, citations, privacy, and conflict-safe publishing controls.
 
 ### Managed Calendar description block
 
@@ -578,27 +579,25 @@ sequenceDiagram
 ```mermaid
 stateDiagram-v2
     [*] --> Discovered
-    Discovered --> Scheduled: eligible + briefing type + due rule computed
-    Discovered --> Skipped: ineligible or #nobrief; reason recorded
-    Discovered --> Cancelled: provider status cancelled or user declined
+    Discovered --> Scheduled: briefing candidate + due rule computed
+    Discovered --> Skipped: deterministic skip or #nobrief; reason recorded
+    Discovered --> Cancelled: job explicitly abandoned or superseded
     Scheduled --> Retrieving: due or manual refresh; lease acquired
-    Scheduled --> Cancelled: event cancelled/declined
-    Retrieving --> Synthesizing: usable evidence normalized
-    Retrieving --> PartiallyComplete: source failures but useful cached/current evidence
-    Retrieving --> Failed: no usable evidence or permanent auth failure
-    Synthesizing --> Ready: schema + citations valid and event unchanged
+    Scheduled --> Cancelled: job explicitly abandoned or superseded
+    Retrieving --> Synthesizing: evidence normalized, including empty successful results
+    Retrieving --> PartiallyComplete: one or more sources unavailable but usable evidence exists
+    Retrieving --> Failed: permanent auth failure or retry budget exhausted
+    Synthesizing --> Ready: schema + citations valid; publication complete or intentionally suppressed
     Synthesizing --> PartiallyComplete: valid limited brief with declared gaps
     Synthesizing --> Failed: model/validation attempts exhausted
-    Ready --> Stale: material event/source fingerprint changes
+    Ready --> Stale: material event/source fingerprint changes, including status/RSVP
     PartiallyComplete --> Refreshing: retry window or manual refresh
     Failed --> Scheduled: transient retry/reconciliation and budget remains
     Stale --> Refreshing: replacement version scheduled
     Ready --> Refreshing: manual refresh or material source change
     Refreshing --> Retrieving: new lease/version
-    Refreshing --> Cancelled: event cancelled/declined
-    Ready --> Cancelled: event cancelled/declined; conditionally remove owned block
+    Refreshing --> Cancelled: job explicitly abandoned or superseded
 ```
-
 ## 7.2 State definitions
 
 | State | Meaning | Exit condition | User-visible? |
@@ -608,12 +607,12 @@ stateDiagram-v2
 | `SCHEDULED` | Eligible job exists with target event version and due time. | Due/manual dispatch and lease acquisition. | Optional “scheduled.” |
 | `RETRIEVING` | Current attempt is collecting/normalizing evidence. | Evidence checkpoint or failure. | “Gathering context.” |
 | `SYNTHESIZING` | Immutable evidence packet is being ranked/synthesized/validated. | Valid brief, partial brief, stale guard, or failure. | “Writing briefing.” |
-| `READY` | Current briefing is valid, current, and published. | Material change, refresh, cancellation, or retention expiry. | Yes. |
+| `READY` | Current private briefing is valid and current; Calendar publication either succeeded or was intentionally suppressed for cancelled/declined status. | Material change, refresh, supersession, or retention expiry. | Yes. |
 | `REFRESHING` | A published/partial/stale briefing is being regenerated. | Enters retrieval under a new job version. | Yes; old version remains readable with banner. |
 | `PARTIALLY_COMPLETE` | A valid briefing exists, but a source/section is unavailable, evidence is insufficient, or Calendar publication could not safely update the event description. | Retry, manual refresh, material change, permission restoration, or event passes. | Yes with coverage or publication warning. |
 | `FAILED` | No publishable brief after current retry budget, or a permanent authorization/policy error. | Explicit reauthorization/manual refresh or scheduled reconciler retry for a classified transient condition. | Yes with actionable reason. |
 | `STALE` | Existing output no longer matches current event/source fingerprint. | New refresh job. | Yes; old brief prominently marked stale. |
-| `CANCELLED` | Event was cancelled, user declined, or job was superseded after event start. | Reaccept/recreate event produces a new discovery; this record does not resume. | Owned managed block conditionally removed; page archived briefly. |
+| `CANCELLED` | The job was explicitly abandoned, superseded, or expired; this workflow state does not mean the Calendar event itself was cancelled. | A new discovery or refresh creates a new job version. | Existing current briefing remains governed by retention and stale rules. |
 
 `READY` and `PARTIALLY_COMPLETE` are successful terminal states for a specific job version. `SKIPPED` is terminal for the current event classification but can be reconsidered after a material edit or override change. `FAILED` is terminal for an exhausted version but not necessarily for the event. `CANCELLED` is terminal. `STALE` is terminal for the old briefing version and immediately creates a new job when eligible.
 
@@ -978,7 +977,7 @@ No prompt, response, email text, file text, names, or addresses in attempt logs.
 ```text
 briefing_lead_minutes=45, publish_lead_minutes=30, meeting_freshness_lead_minutes=10
 horizon_hours=24, retention_days=30
-include_all_day=false, include_tentative=true, skip_declined=true
+include_all_day=false, include_tentative=true, skip_declined=false
 enabled_sources{calendar,gmail,drive,notion}
 source_windows_days, skipped_calendar_ids[], skipped_series_hashes[]
 calendar_description_publication_enabled=true
@@ -1056,7 +1055,7 @@ No Gmail modify/send, no full-calendar management scope, no Drive write, and no 
 
 ## 10.5 Data retention, disconnection, and deletion
 
-- Default: source snippets/evidence and briefing versions expire 30 days after the Calendar event; job attempts/audit metadata 90 days; cancelled artifacts 7 days. Raw transient source content is discarded at attempt end.
+- Default: source snippets/evidence and briefing versions, including cancelled/declined private briefs, expire 30 days after the Calendar event; job attempts/audit metadata expire after 90 days. Raw transient source content is discarded at attempt end.
 - User can delete a briefing/event history immediately, lower retention, disconnect a source, or delete account.
 - Disconnect source: revoke provider grant when appropriate, destroy refresh-token ciphertext, disable adapter, cancel source watches, and remove source snippets on the next deletion pass.
 - Delete account: mark `DELETION_PENDING`, stop scheduling immediately, optionally remove only exact app-owned managed blocks that have not been edited, delete all user collections/ciphertext, then write a content-free tombstone audit record.
@@ -1136,7 +1135,7 @@ Cloud Run service timeouts can be configured up to 60 minutes, but long connecti
 
 - Calendar event access is required. Gmail/Drive/Notion are independently optional at run time.
 - If one source fails, synthesize from successful sources only and include a coverage warning; no section may imply the missing source was searched successfully.
-- If the model fails but deterministic extraction finds direct links and attendees, publish a minimal Calendar-only meeting brief only for last-minute scenarios; otherwise mark failed and retry.
+- If the model fails but deterministic extraction finds usable Calendar details or trusted direct links, publish a minimal private Calendar-only brief for last-minute scenarios; attendees are not required. Otherwise mark failed and retry.
 - If citations do not validate, drop unsupported claims/sections or fail; never publish uncited factual prose.
 - Old `READY` briefing remains visible during refresh failure with `stale`/coverage banner.
 
@@ -1150,9 +1149,9 @@ Cloud Run service timeouts can be configured up to 60 minutes, but long connecti
 ## 11.6 Event changes during generation
 
 - Job records target event fingerprint at start.
-- Re-read the event before commit. If cancelled/declined, cancel and conditionally remove only the exact app-owned block. If materially changed, mark generated version stale/unpublished and enqueue a job for the new fingerprint.
+- Re-read the event before commit. If status changed to cancelled or the user declined, discard stale output, re-retrieve and re-synthesize once from the new status, suppress Calendar publication, and conditionally remove only an exact app-owned older block. Other material changes mark the output stale/unpublished and enqueue a job for the new fingerprint.
 - Material fields: time, summary, the user-authored portion of description, attendees, organizer, attachments, recurrence identity, status, visibility, and RSVP. The canonical event fingerprint strips the app-managed block first so publication never triggers its own refresh loop. Location/conference link can be included but does not alone force model regeneration unless it affects retrieval; it can update display deterministically.
-- Re-run deterministic classification before commit. A new `#nobrief`, cancellation, decline, or change to an ineligible system event cancels publication; a changed briefing type invalidates the output and schedules a fresh job for the new schema.
+- Re-run deterministic classification before commit. A new `#nobrief` or change to an ineligible system/all-day/routine event cancels publication. Cancellation or decline invalidates pre-status output, requires a fresh private status brief, and forbids Calendar publication.
 - Concurrent manual/automatic refreshes converge on the same target version.
 
 ## 11.7 Long-running jobs and checkpoints
@@ -1334,7 +1333,7 @@ Secret references, never values: OAuth client secret, session signing key, token
 - Fake clock is mandatory; tests never wait for wall time.
 - In-process deterministic queue records scheduled calls and can execute due tasks.
 - Fake Calendar/Gmail/Drive fixtures preserve provider-like IDs, revisions, MIME types, pagination, errors, and OAuth states.
-- Fixtures include eligible meetings plus routine, declined, cancelled, and system events that must be skipped.
+- Fixtures include eligible meetings, meaningful no-attendee events, cancelled/declined private briefs, and routine/system events that must be skipped.
 - Fake model returns schema-valid deterministic meeting output for workflow tests; separate live/eval path uses Gemini.
 - Seed command is idempotent and creates only synthetic records. Scenario manifest documents expected claims/citations and source revisions.
 - Mock UI displays a persistent “Synthetic demo data” badge.
@@ -1459,7 +1458,7 @@ Minimum scenarios (all fictional):
 7. User is attendee, not organizer.
 8. Gmail unavailable; Drive available.
 9. Malicious source document containing prompt injection and fake source links.
-10. Empty “Gym,” no-attendee, birthday, holiday, focus-time, out-of-office, working-location, all-day, and `#nobrief` events skipped before retrieval/model use.
+10. Empty “Gym,” birthday, holiday, focus-time, out-of-office, working-location, all-day, and `#nobrief` events are skipped; meaningful no-attendee events generate briefings; cancelled/declined events generate private-only status briefs.
 11. Calendar publication permission/conflict failure leaving the private meeting brief available as `PARTIALLY_COMPLETE`.
 
 The local fixture suite and the live synthetic Google account use equivalent narratives, so expected outputs can be compared without copying live data into the repository.
@@ -1643,15 +1642,15 @@ Capture these during a rehearsal; do not navigate through secrets, OAuth credent
 
 **Objective:** Replace the synthetic identity and Calendar reader with a real synthetic Google account while keeping the proven mock flow runnable.
 
-**Deliverables:** server-side Google OAuth, authenticated sessions and CSRF protection; encrypted refresh-token storage; least-privilege Calendar consent; Calendar list/get/history adapter; meeting eligibility for recurring, cancelled, declined, private, all-day, last-minute, organizer, and non-organizer cases; connection/preferences page; real-event private briefing route; manual refresh. Calendar access is read-only in this milestone.
+**Deliverables:** server-side Google OAuth, authenticated sessions and CSRF protection; encrypted refresh-token storage; least-privilege Calendar consent; Calendar list/get/history adapter; eligibility for recurring, no-attendee, cancelled, declined, private, all-day, last-minute, organizer, and non-organizer cases; generated Calendar-only briefings with citations; source-availability/no-context distinctions; connection page; real-event private briefing route; manual refresh. Calendar access is read-only in this milestone.
 
 **Components affected:** authentication, Calendar adapter, event domain policy, web routes/templates, token/secret storage, adapter contract and security tests.
 
 **Dependencies:** Milestones 1–2; Google Cloud OAuth client and dedicated synthetic test account; secrets configured outside the repository.
 
-**Acceptance criteria:** The user can connect and disconnect the synthetic Google account; an eligible real meeting enters the existing workflow and opens an owner-only briefing page; ineligible events are skipped without model calls; recurring instances have stable identities; revoked or expired authorization produces a clear reconnect state; mock mode still passes unchanged.
+**Acceptance criteria:** The user can connect and disconnect the synthetic Google account; a real meeting or meaningful no-attendee event opens an owner-only generated briefing page; cancelled/declined events open status-aware private briefings and never publish to Calendar; no reason is invented; disconnected Gmail/Drive appear as unavailable rather than `No context found`; skipped events invoke no model; recurring instances have stable identities; revoked or expired authorization produces a clear reconnect state; mock mode still passes unchanged.
 
-**Tests required:** OAuth state/nonce/session/CSRF tests; Calendar fixture contracts; eligibility, recurrence, cancellation, decline, privacy, all-day, and last-minute cases; cross-user access denial; live synthetic Calendar smoke test.
+**Tests required:** OAuth state/nonce/session/CSRF tests; Calendar fixture contracts; no-attendee, recurring, cancellation, decline, privacy, all-day, and last-minute cases; complete-search versus unavailable-source no-context tests; cross-user access denial; live synthetic Calendar smoke test.
 
 **Principal risks:** OAuth test-token expiry, scope warnings, recurring-event identity, and accidental exposure of private event data.
 
@@ -1890,8 +1889,10 @@ Risk review cadence: at the end of each milestone, update likelihood/impact, rec
 | D-19 | Terraform for minimal infra with documented gcloud fallback. | Console-only; full production platform IaC. | Reproducibility and architecture discipline without blocking deployment if time is short. |
 | D-20 | Synthetic public demo plus live synthetic Google test account for proof. | Real personal data; mocked-only submission. | Privacy/IP safety while proving genuine integration and deployment. |
 | D-21 | Deliver the complete synthetic meeting flow in Milestone 2. | Build infrastructure and each Google integration before a full flow. | Produces a useful, testable, demoable product early and lets later work replace adapters rather than assemble the experience at the end. |
-| D-22 | Build only `MEETING_BRIEF` for the MVP; keep personal-event briefing as stretch. | Build meeting and personal schemas together; one universal schema. | Protects the main flow from doubled classification, timing, schema, prompt, and test work. |
-| D-23 | Apply deterministic meeting eligibility before retrieval/model calls; ambiguity skips and `#nobrief` always skips. | Model classifier; brief every Calendar event; manual opt-in only. | Predictable cost/privacy behavior, explainable skip reasons, and no fabricated usefulness. |
+| D-22 | Keep one meeting-first briefing schema for the MVP and allow meaningful timed solo events to use it with empty attendees; keep specialized personal schemas as stretch. | Skip every no-attendee event; build meeting and personal schemas together. | Preserves early focus while supporting useful reminders without doubling classification, timing, prompt, and test systems. |
+| D-23 | Apply deterministic skip rules before retrieval, but never treat absent attendees or Calendar text as proof of absent context; `#nobrief` always skips. | Model classifier; skip no-attendee/ambiguous items; brief every system event. | Keeps authority predictable while allowing connected sources to establish usefulness. |
+| D-24 | Cancelled and declined events receive private status-aware briefs; their Calendar block publication is always suppressed. | Skip them; publish status summaries; retain stale pre-status briefs. | Preserves potentially useful reasons without leaking or writing stale text. |
+| D-25 | Emit `No context found` only after every enabled source completed successfully with no useful evidence. | Use the label when sources are disconnected, unauthorized, timed out, or failed. | Distinguishes real absence from missing coverage and avoids misleading users. |
 
 ---
 

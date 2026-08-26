@@ -9,6 +9,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Protocol
 
 from context_smuggler.adapters.calendar_google import CalendarAuthorizationError
+from context_smuggler.agent.synthesis import Synthesizer
 from context_smuggler.auth.crypto import EncryptedToken, TokenCipher, TokenDecryptionError
 from context_smuggler.auth.models import (
     AuthorizationRequest,
@@ -26,6 +27,14 @@ from context_smuggler.config import Settings
 from context_smuggler.domain.eligibility import EligibilityDecision, classify_event
 from context_smuggler.domain.models import CalendarEvent
 from context_smuggler.domain.ports import CalendarGateway
+from context_smuggler.domain.records import BriefingRecord, PublicationStatus
+from context_smuggler.mock_workspace.repository import InMemoryRepository
+from context_smuggler.services.live_briefing import (
+    CalendarOnlySynthesizer,
+    ContextOutcome,
+    build_calendar_retrieval,
+)
+from context_smuggler.services.validation import validate_briefing
 
 
 class OAuthGateway(Protocol):
@@ -59,6 +68,8 @@ class LiveEventView:
     event: CalendarEvent
     eligibility: EligibilityDecision
     history: tuple[CalendarEvent, ...] = ()
+    briefing: BriefingRecord | None = None
+    context_outcome: ContextOutcome | None = None
 
 
 class LiveRuntime:
@@ -70,6 +81,8 @@ class LiveRuntime:
         calendar_factory: CalendarFactory,
         repository: InMemoryIdentityRepository | None = None,
         cipher: TokenCipher | None = None,
+        synthesizer: Synthesizer | None = None,
+        briefing_repository: InMemoryRepository | None = None,
         now: Callable[[], datetime] | None = None,
     ) -> None:
         if settings.mock_mode:
@@ -80,6 +93,8 @@ class LiveRuntime:
         self.oauth = oauth
         self.calendar_factory = calendar_factory
         self.repository = repository or InMemoryIdentityRepository()
+        self.synthesizer = synthesizer or CalendarOnlySynthesizer()
+        self.briefing_repository = briefing_repository or InMemoryRepository()
         self.cipher = cipher or TokenCipher(
             settings.token_encryption_key.get_secret_value(),
             key_version=settings.token_encryption_key_version,
@@ -197,12 +212,19 @@ class LiveRuntime:
         except CalendarAuthorizationError as error:
             self.repository.mark_reauthorization_required(user_id, "calendar_authorization")
             raise ReauthorizationRequired("Google Calendar must be reconnected") from error
+        briefing, context_outcome = await self._generate_briefing(
+            user_id,
+            view.event,
+            history,
+        )
         refreshed = LiveEventView(
             event_ref=view.event_ref,
             owner_id=view.owner_id,
             event=view.event,
             eligibility=view.eligibility,
             history=history,
+            briefing=briefing,
+            context_outcome=context_outcome,
         )
         self._events_by_owner[user_id][event_ref] = refreshed
         return refreshed
@@ -228,6 +250,50 @@ class LiveRuntime:
         owner_events.pop(event_ref, None)
         owner_events[refreshed_ref] = refreshed
         return refreshed
+
+    async def _generate_briefing(
+        self,
+        user_id: str,
+        event: CalendarEvent,
+        history: tuple[CalendarEvent, ...],
+    ) -> tuple[BriefingRecord, ContextOutcome]:
+        retrieval = build_calendar_retrieval(event, history)
+        owner_event_key = f"{user_id}|{event.instance_key}"
+        current = self.briefing_repository.current_briefing(owner_event_key)
+        if current is not None and current.source_fingerprint == retrieval.result.fingerprint:
+            return current, retrieval.outcome
+        version = self.briefing_repository.next_version(owner_event_key)
+        job_seed = f"{owner_event_key}|{retrieval.result.fingerprint}|{version}"
+        job_id = "live_job_" + hashlib.sha256(job_seed.encode()).hexdigest()[:16]
+        output = await self.synthesizer.synthesize(
+            event=event,
+            retrieval=retrieval.result,
+            job_id=job_id,
+        )
+        validated = validate_briefing(
+            output,
+            retrieval.result.evidence,
+            missing_sources=retrieval.result.missing_sources,
+            deterministic_uncertainties=retrieval.deterministic_uncertainties,
+        )
+        briefing_id = "live_brief_" + hashlib.sha256(job_seed.encode()).hexdigest()[:16]
+        record = BriefingRecord(
+            briefing_id=briefing_id,
+            owner_id=user_id,
+            event_instance_key=owner_event_key,
+            event_id=event.event_id,
+            version=version,
+            generated_at=self._now(),
+            source_fingerprint=retrieval.result.fingerprint,
+            output=validated.output,
+            evidence=retrieval.result.evidence,
+            citations=validated.citations,
+            missing_sources=retrieval.result.missing_sources,
+            publication_status=PublicationStatus.NOT_ATTEMPTED,
+            calendar_description=event.description,
+        )
+        self.briefing_repository.save_briefing(record)
+        return record, retrieval.outcome
 
     def connection_status(self, user_id: str) -> ConnectionStatus | None:
         connection = self.repository.connection(user_id)

@@ -2,7 +2,7 @@
 
 ## What we are building
 
-Context Smuggler is an autonomous meeting-preparation assistant that works through Google Calendar instead of asking the user to chat with it. It detects an eligible upcoming meeting, gathers relevant history from Calendar, Gmail, and Drive, ranks and deduplicates the evidence, and uses one Google ADK agent with Gemini 3.5 Flash to create a concise briefing in which every factual claim is traceable to a source. The full briefing is shown on a private authenticated web page. A short disclosure-safe summary and link are written into one protected block in the original Calendar event description without changing any other event field. The hackathon MVP is meeting-first, uses synthetic data by default, remains runnable in local demo mode, and is deployed on Google Cloud. Actionable personal-event briefings are a stretch feature only after the meeting flow is complete and reliable.
+Context Smuggler is an autonomous Google Calendar context assistant rather than a chatbot. It detects an upcoming meeting or meaningful timed solo event, gathers relevant history from Calendar, Gmail, and Drive, ranks and deduplicates the evidence, and uses one Google ADK agent with Gemini 3.5 Flash to create a concise briefing in which every factual claim is traceable to a source. Cancelled and declined events still receive a private status-aware briefing so connected sources can explain what changed when evidence exists; the system must never invent a reason. The full briefing is shown on a private authenticated web page. For active writable events only, a short disclosure-safe summary and link are written into one protected block in the original Calendar event description without changing any other field. The hackathon MVP remains meeting-first, uses synthetic data by default, remains runnable in local demo mode, and is deployed on Google Cloud. Complex personal planning such as all-day deadlines, travel, appointments, and custom timing remains stretch work.
 
 ## Sources of truth
 
@@ -26,10 +26,12 @@ Context Smuggler is an autonomous meeting-preparation assistant that works throu
 
 ## MVP scope
 
-- Build `MEETING_BRIEF` first. A normal meeting with attendees is eligible unless cancelled, declined, explicitly skipped, or otherwise excluded by deterministic policy.
-- Skip birthdays, holidays, working-location, out-of-office, focus-time, and obviously routine/no-context entries.
-- Support `#nobrief` as an explicit skip override for meetings.
-- Keep `PERSONAL_EVENT_BRIEF`, `#brief` personal-event opt-in, personal deadlines, appointments, travel, and personal timing rules as stretch work.
+- Build the meeting briefing first, while allowing meaningful timed events with no attendees to use the same evidence and briefing flow.
+- Cancelled and declined events are briefing candidates. Generate an owner-private status briefing, search every connected source for a possible reason, label unsupported reasons as unknown, and never publish a Calendar description block for them.
+- Skip birthdays, holidays, working-location, out-of-office, focus-time, all-day entries, and obviously routine entries unless a later approved policy changes that scope.
+- Support `#nobrief` as an explicit skip override.
+- Use `No context found` only after every enabled source completed successfully and returned no useful evidence. If any source is disconnected, unauthorized, timed out, or failed, report partial/unavailable coverage instead.
+- Keep complex personal-event classification, `#brief` opt-in, all-day personal deadlines, appointments, travel, and personal timing rules as stretch work.
 - Google Calendar remains the calendar interface. Do not build a replacement calendar dashboard.
 - Gmail, Drive, and Calendar are the core sources. Notion is optional and deferred.
 - Do not add broad web search, live transcription, post-meeting task execution, a general scheduling engine, or unnecessary multi-agent coordination.
@@ -46,7 +48,7 @@ Context Smuggler is an autonomous meeting-preparation assistant that works throu
 
 ## Briefing and evidence rules
 
-- The MVP briefing contains meeting purpose, attendees and relationship history, relevant history, previous decisions, open questions, commitments, relevant documents and conversations, suggested talking points, citations, confidence, and source coverage.
+- The MVP briefing contains event purpose or status, attendees when present, relationship history, relevant history, previous decisions, open questions, commitments, relevant documents and conversations, suggested talking points, citations, confidence, and source coverage.
 - Every factual claim must cite evidence supplied to that exact generation attempt.
 - The server resolves model-provided evidence IDs into trusted links; the model must not invent source IDs or URLs.
 - Label inference, uncertainty, missing context, unavailable sources, and conflicting evidence clearly.
@@ -62,7 +64,7 @@ Context Smuggler is an autonomous meeting-preparation assistant that works throu
 - Never change title, time, location, attendees, recurrence, conference data, reminders, or another event field.
 - Re-read the event and verify edit permission, current version, markers, and stored block hash before writing. Never append blindly.
 - Malformed, duplicated, user-edited, locked, non-editable, or conflicting blocks must cause a safe refusal.
-- If briefing generation succeeds but Calendar publication fails, keep the private page available and mark publication `PARTIALLY_COMPLETE`.
+- Never publish a Calendar block for cancelled or declined events. If publication for another eligible event fails, keep the private page available and mark publication `PARTIALLY_COMPLETE`.
 - `sendUpdates=none` may suppress guest email notifications but does not make the description private or stop Calendar propagation.
 
 ## Privacy and security

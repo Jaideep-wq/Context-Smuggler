@@ -243,7 +243,7 @@ def test_non_organizer_private_event_maps_only_visible_fields() -> None:
     assert classify_event(event).eligible
 
 
-def test_opaque_private_event_is_skipped_as_insufficient_meeting_context() -> None:
+def test_opaque_private_event_still_reaches_source_retrieval() -> None:
     payload = event_payload()
     payload.pop("summary")
     payload.pop("description")
@@ -261,5 +261,5 @@ def test_opaque_private_event_is_skipped_as_insufficient_meeting_context() -> No
     )
     decision = classify_event(event)
 
-    assert not decision.eligible
-    assert decision.reason is EligibilityReason.NO_ATTENDEES
+    assert decision.eligible
+    assert decision.reason is EligibilityReason.ELIGIBLE_MEETING

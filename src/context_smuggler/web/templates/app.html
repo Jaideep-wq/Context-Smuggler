@@ -4,8 +4,8 @@
 <section class="hero">
   <div>
     <p class="eyebrow">Phase 3 · read-only Calendar</p>
-    <h1>Your real meetings, privately prepared.</h1>
-    <p class="hero-copy">Connect the dedicated synthetic Google test account. Context Smuggler reads upcoming event details for meeting eligibility; it does not change Calendar in this phase.</p>
+    <h1>Your real Calendar events, privately prepared.</h1>
+    <p class="hero-copy">Connect the dedicated synthetic Google test account. Context Smuggler reads upcoming event details and prepares meetings, solo reminders, cancelled events, and declined events; it does not change Calendar in this phase.</p>
   </div>
   <div class="hero-state">
     <span class="pulse"></span>
@@ -52,10 +52,16 @@
     <article class="card event-row">
       <div>
         <div class="citation-row">
-          {% if view.eligibility.eligible %}
-          <span class="badge badge-ready">Eligible meeting</span>
-          {% else %}
+          {% if not view.eligibility.eligible %}
           <span class="badge badge-partial">Skipped · {{ view.eligibility.reason.value|replace("_", " ") }}</span>
+          {% elif view.eligibility.reason.value == "cancelled" %}
+          <span class="badge badge-partial">Cancelled · briefing available</span>
+          {% elif view.eligibility.reason.value == "declined" %}
+          <span class="badge badge-partial">Declined · briefing available</span>
+          {% elif not view.event.attendees %}
+          <span class="badge badge-ready">Solo or personal event</span>
+          {% else %}
+          <span class="badge badge-ready">Eligible meeting</span>
           {% endif %}
           {% if view.event.recurring_event_id %}<span class="citation">Recurring instance</span>{% endif %}
         </div>
@@ -66,7 +72,7 @@
     </article>
     {% else %}
     <article class="card">
-      <h2>No upcoming events found</h2>
+      <h2>No upcoming Calendar events found</h2>
       <p class="fine-print">The read-only query checked the configured look-ahead window. Add a synthetic test meeting and refresh.</p>
     </article>
     {% endfor %}

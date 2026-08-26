@@ -1,9 +1,11 @@
 """Application composition root."""
 
 from context_smuggler.adapters.calendar_google import GoogleCalendarAdapter
+from context_smuggler.agent.synthesis import AdkGeminiSynthesizer
 from context_smuggler.auth.oauth import GoogleOAuthClient
 from context_smuggler.config import Settings
 from context_smuggler.mock_workspace.providers import MockProviderSet, build_mock_providers
+from context_smuggler.services.live_briefing import CalendarOnlySynthesizer
 from context_smuggler.services.live_runtime import LiveRuntime
 
 
@@ -33,8 +35,14 @@ def build_live_runtime(settings: Settings) -> LiveRuntime:
         client_id=settings.google_oauth_client_id.get_secret_value(),
         client_secret=settings.google_oauth_client_secret.get_secret_value(),
     )
+    synthesizer = (
+        AdkGeminiSynthesizer(settings)
+        if settings.model_mode == "adk"
+        else CalendarOnlySynthesizer()
+    )
     return LiveRuntime(
         settings,
         oauth=oauth,
         calendar_factory=lambda access_token: GoogleCalendarAdapter(access_token),
+        synthesizer=synthesizer,
     )

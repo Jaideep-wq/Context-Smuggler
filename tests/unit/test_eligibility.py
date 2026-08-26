@@ -28,11 +28,6 @@ def test_contextual_lunch_and_learn_remains_eligible() -> None:
 @pytest.mark.parametrize(
     ("candidate", "reason"),
     [
-        (replace(event(), status=EventStatus.CANCELLED), EligibilityReason.CANCELLED),
-        (
-            replace(event(), self_response_status=ResponseStatus.DECLINED),
-            EligibilityReason.DECLINED,
-        ),
         (
             replace(event(), description="Do not prepare #nobrief"),
             EligibilityReason.EXPLICITLY_SKIPPED,
@@ -41,8 +36,6 @@ def test_contextual_lunch_and_learn_remains_eligible() -> None:
         (replace(event(), is_all_day=True), EligibilityReason.ALL_DAY),
         (replace(event(), title="Team lunch"), EligibilityReason.ROUTINE_EVENT),
         (replace(event(), title="Daily commute"), EligibilityReason.ROUTINE_EVENT),
-        (replace(event(), attendees=()), EligibilityReason.NO_ATTENDEES),
-        (replace(event(), title="Meeting", description=""), EligibilityReason.NO_CONTEXT),
     ],
 )
 def test_ineligible_events_are_skipped_deterministically(
@@ -52,6 +45,40 @@ def test_ineligible_events_are_skipped_deterministically(
 
     assert not decision.eligible
     assert decision.reason is reason
+
+
+@pytest.mark.parametrize(
+    ("candidate", "reason"),
+    [
+        (replace(event(), status=EventStatus.CANCELLED), EligibilityReason.CANCELLED),
+        (
+            replace(event(), self_response_status=ResponseStatus.DECLINED),
+            EligibilityReason.DECLINED,
+        ),
+    ],
+)
+def test_cancelled_and_declined_events_get_private_briefings_without_publication(
+    candidate: CalendarEvent, reason: EligibilityReason
+) -> None:
+    decision = classify_event(candidate)
+
+    assert decision.eligible
+    assert decision.reason is reason
+    assert not decision.calendar_publishable
+
+
+@pytest.mark.parametrize(
+    "candidate",
+    [
+        replace(event(), attendees=()),
+        replace(event(), title="Meeting", description=""),
+    ],
+)
+def test_attendee_and_context_absence_do_not_skip_retrieval(candidate: CalendarEvent) -> None:
+    decision = classify_event(candidate)
+
+    assert decision.eligible
+    assert decision.calendar_publishable
 
 
 def test_last_minute_meeting_remains_eligible() -> None:

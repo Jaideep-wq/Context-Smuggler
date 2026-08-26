@@ -1,14 +1,14 @@
 # Context Smuggler
 
-Context Smuggler prepares an upcoming Google Calendar meeting without waiting for a chat command. It gathers relevant Calendar, Gmail, and Drive context, ranks and deduplicates the evidence, and creates a private meeting briefing whose factual claims link back to their sources. A short disclosure-safe summary and authenticated briefing link can be placed in one protected block in the original event description.
+Context Smuggler prepares upcoming Google Calendar meetings and meaningful timed solo events without waiting for a chat command. It gathers relevant Calendar, Gmail, and Drive context, ranks and deduplicates the evidence, and creates a private event briefing whose factual claims link back to their sources. A short disclosure-safe summary and authenticated briefing link can be placed in one protected block in the original event description.
 
-The hackathon MVP is meeting-first. Development, tests, screenshots, and the public demo use fictional data by default. Personal-event briefings, Notion, and Calendar push notifications are outside the MVP.
+The hackathon MVP is meeting-first, but attendee-less timed events use the same briefing flow. Complex personal planning, Notion, and Calendar push notifications remain outside the MVP. Development, tests, screenshots, and the public demo use fictional data by default.
 
 ## Current status
 
 Milestones 1 and 2 are complete. The project now has a polished, fully local synthetic flow: it discovers an upcoming Apollo meeting, advances a fake clock to T−45, retrieves and ranks fictional Calendar/Gmail/Drive evidence, synthesizes a typed briefing, validates its citations, publishes the owner-private page, and updates one protected Calendar description block. Replays, no-change refreshes, source revisions, partial source outages, unsafe output, and Calendar edit conflicts are covered by deterministic tests.
 
-Milestone 3 is in progress on the `phase-3` branch. The local implementation now includes server-side Google OAuth, signed owner sessions, CSRF protection, AES-GCM refresh-token encryption, read-only Calendar list/get/recurring-history access, deterministic eligibility, tenant-isolated event links, reconnect handling, manual refresh, disconnect, and a real-event private page. The final live smoke test remains credential-gated and must use a dedicated synthetic Google account. The one-agent Google ADK/Gemini path is construction-tested, but a live Vertex request likewise requires project-owner credentials outside the repository.
+Milestone 3 is reopened and in progress on the `phase-3` branch. The implementation includes secure Google OAuth, owner sessions, encrypted refresh tokens, read-only Calendar discovery/history, tenant-isolated links, manual refresh, and generated private pages. Meetings and meaningful attendee-less events receive briefings. Cancelled and declined events receive private status-aware briefings but are never published back to Calendar. `No context found` is reserved for a successful search of every enabled source; disconnected or failed sources produce an explicit partial-coverage warning. Final regression and live-account verification remain. The one-agent Google ADK/Gemini path is construction-tested, but a live Vertex request still requires project-owner credentials outside the repository.
 
 See [ROADMAP.md](ROADMAP.md) for progress and [docs/PHASE_1_ROADMAP.md](docs/PHASE_1_ROADMAP.md) for the complete product and architecture plan.
 

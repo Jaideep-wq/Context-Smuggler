@@ -171,6 +171,11 @@ async def live_event_page(
         context={
             "user": runtime.user(user_id),
             "view": view,
+            "citation_lookup": (
+                {citation.evidence_id: citation for citation in view.briefing.citations}
+                if view.briefing is not None
+                else {}
+            ),
             "csrf_token": request.session.get(SESSION_CSRF),
         },
     )
