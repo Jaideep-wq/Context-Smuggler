@@ -11,7 +11,11 @@ from fastapi.responses import HTMLResponse, RedirectResponse, Response
 from fastapi.templating import Jinja2Templates
 
 from context_smuggler.auth.models import ConnectionStatus, OAuthError, ReauthorizationRequired
-from context_smuggler.services.live_runtime import LiveEventView, LiveRuntime
+from context_smuggler.services.live_runtime import (
+    LiveEventView,
+    LiveRuntime,
+    LiveSourceUnavailable,
+)
 
 router = APIRouter()
 templates = Jinja2Templates(directory=Path(__file__).parent / "templates")
@@ -53,6 +57,7 @@ async def app_page(request: Request) -> HTMLResponse:
     user = runtime.user(user_id) if user_id is not None else None
     events: tuple[LiveEventView, ...] = ()
     reconnect_required = False
+    calendar_unavailable = False
     if user is not None:
         reconnect_required = (
             runtime.connection_status(user.user_id) is ConnectionStatus.REAUTH_REQUIRED
@@ -62,6 +67,8 @@ async def app_page(request: Request) -> HTMLResponse:
                 events = await runtime.discover_events(user.user_id)
             except ReauthorizationRequired:
                 reconnect_required = True
+            except LiveSourceUnavailable:
+                calendar_unavailable = True
     return templates.TemplateResponse(
         request=request,
         name="app.html",
@@ -69,6 +76,7 @@ async def app_page(request: Request) -> HTMLResponse:
             "user": user,
             "events": events,
             "reconnect_required": reconnect_required,
+            "calendar_unavailable": calendar_unavailable,
             "csrf_token": request.session.get(SESSION_CSRF),
         },
     )
@@ -144,7 +152,7 @@ async def refresh_calendar(
     runtime, user_id = require_live_csrf(request, csrf_token)
     try:
         await runtime.discover_events(user_id)
-    except ReauthorizationRequired:
+    except (ReauthorizationRequired, LiveSourceUnavailable):
         pass
     return RedirectResponse("/app", status_code=status.HTTP_303_SEE_OTHER)
 
@@ -161,7 +169,7 @@ async def live_event_page(
     runtime, user_id = require_live_user(request)
     try:
         view = await runtime.event_view(user_id, event_ref)
-    except ReauthorizationRequired:
+    except (ReauthorizationRequired, LiveSourceUnavailable):
         return RedirectResponse("/app", status_code=status.HTTP_303_SEE_OTHER)
     if view is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Event not found")
@@ -190,7 +198,7 @@ async def refresh_live_event(
     runtime, user_id = require_live_csrf(request, csrf_token)
     try:
         view = await runtime.refresh_event(user_id, event_ref)
-    except ReauthorizationRequired:
+    except (ReauthorizationRequired, LiveSourceUnavailable):
         return RedirectResponse("/app", status_code=status.HTTP_303_SEE_OTHER)
     if view is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Event not found")

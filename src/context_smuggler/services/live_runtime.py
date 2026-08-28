@@ -8,7 +8,10 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Protocol
 
-from context_smuggler.adapters.calendar_google import CalendarAuthorizationError
+from context_smuggler.adapters.calendar_google import (
+    CalendarAuthorizationError,
+    CalendarProviderError,
+)
 from context_smuggler.agent.synthesis import Synthesizer
 from context_smuggler.auth.crypto import EncryptedToken, TokenCipher, TokenDecryptionError
 from context_smuggler.auth.models import (
@@ -59,6 +62,10 @@ class OAuthGateway(Protocol):
 
 
 CalendarFactory = Callable[[Callable[[], Awaitable[str]]], CalendarGateway]
+
+
+class LiveSourceUnavailable(RuntimeError):
+    """A connected live source failed transiently without requiring reauthorization."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -181,9 +188,13 @@ class LiveRuntime:
                 starts_after=now,
                 starts_before=now + timedelta(hours=self.settings.calendar_lookahead_hours),
             )
+        except ReauthorizationRequired:
+            raise
         except CalendarAuthorizationError as error:
             self.repository.mark_reauthorization_required(user_id, "calendar_authorization")
             raise ReauthorizationRequired("Google Calendar must be reconnected") from error
+        except (CalendarProviderError, OAuthError) as error:
+            raise LiveSourceUnavailable("Google Calendar is temporarily unavailable") from error
         owner_events: dict[str, LiveEventView] = {}
         for event in events:
             event_ref = self._event_ref(user_id, event.instance_key)
@@ -204,29 +215,43 @@ class LiveRuntime:
         include_history: bool = True,
     ) -> LiveEventView | None:
         view = self._events_by_owner.get(user_id, {}).get(event_ref)
-        if view is None or not include_history or not view.eligibility.eligible:
+        if view is None or not include_history:
             return view
         calendar = self._calendar(user_id)
         try:
-            history = tuple(await calendar.list_history(view.event, limit=5))
+            event = await calendar.get_event(view.event.event_id)
+            eligibility = classify_event(event)
+            history = (
+                tuple(await calendar.list_history(event, limit=5)) if eligibility.eligible else ()
+            )
+        except ReauthorizationRequired:
+            raise
         except CalendarAuthorizationError as error:
             self.repository.mark_reauthorization_required(user_id, "calendar_authorization")
             raise ReauthorizationRequired("Google Calendar must be reconnected") from error
-        briefing, context_outcome = await self._generate_briefing(
-            user_id,
-            view.event,
-            history,
-        )
+        except (CalendarProviderError, OAuthError) as error:
+            raise LiveSourceUnavailable("Google Calendar is temporarily unavailable") from error
+        briefing: BriefingRecord | None = None
+        context_outcome: ContextOutcome | None = None
+        if eligibility.eligible:
+            briefing, context_outcome = await self._generate_briefing(
+                user_id,
+                event,
+                history,
+            )
+        refreshed_ref = self._event_ref(user_id, event.instance_key)
         refreshed = LiveEventView(
-            event_ref=view.event_ref,
+            event_ref=refreshed_ref,
             owner_id=view.owner_id,
-            event=view.event,
-            eligibility=view.eligibility,
+            event=event,
+            eligibility=eligibility,
             history=history,
             briefing=briefing,
             context_outcome=context_outcome,
         )
-        self._events_by_owner[user_id][event_ref] = refreshed
+        owner_events = self._events_by_owner[user_id]
+        owner_events.pop(event_ref, None)
+        owner_events[refreshed_ref] = refreshed
         return refreshed
 
     async def refresh_event(self, user_id: str, event_ref: str) -> LiveEventView | None:
@@ -236,9 +261,13 @@ class LiveRuntime:
         calendar = self._calendar(user_id)
         try:
             event = await calendar.get_event(current.event.event_id)
+        except ReauthorizationRequired:
+            raise
         except CalendarAuthorizationError as error:
             self.repository.mark_reauthorization_required(user_id, "calendar_authorization")
             raise ReauthorizationRequired("Google Calendar must be reconnected") from error
+        except (CalendarProviderError, OAuthError) as error:
+            raise LiveSourceUnavailable("Google Calendar is temporarily unavailable") from error
         refreshed_ref = self._event_ref(user_id, event.instance_key)
         refreshed = LiveEventView(
             event_ref=refreshed_ref,
