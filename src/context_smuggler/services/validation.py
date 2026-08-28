@@ -24,7 +24,7 @@ CLAIM_FIELDS = (
     "relevant_materials",
     "talking_points",
 )
-REQUIRED_CLAIM_FIELDS = {"why", "attendees", "talking_points"}
+REQUIRED_CLAIM_FIELDS = {"why", "talking_points"}
 STOPWORDS = {
     "a",
     "an",
@@ -88,6 +88,7 @@ def validate_briefing(
     output: MeetingBriefOutput,
     evidence: tuple[EvidenceRecord, ...],
     missing_sources: tuple[EvidenceSource, ...] = (),
+    deterministic_uncertainties: tuple[str, ...] = (),
 ) -> ValidatedBriefing:
     """Remove unsupported optional claims and reject unsafe required content."""
 
@@ -113,10 +114,14 @@ def validate_briefing(
     if set(output.source_coverage) - {item.source for item in evidence}:
         raise BriefingValidationError("Source coverage claims a source absent from evidence")
 
-    uncertainties = tuple(
-        f"{source.value.title()} was unavailable, so related context may be incomplete."
-        for source in missing_sources
-    )
+    uncertainties = (
+        *(
+            f"{source.value.title()} was unavailable or not connected, "
+            "so related context may be incomplete."
+            for source in missing_sources
+        ),
+        *deterministic_uncertainties,
+    )[:8]
     if removed_claim_count:
         note = (
             f"{removed_claim_count} generated claim(s) were removed because the cited "

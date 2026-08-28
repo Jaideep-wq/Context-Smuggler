@@ -66,3 +66,12 @@ a { color: inherit; }
 .back-link { display: inline-block; margin-bottom: 30px; color: var(--green); font-weight: 800; }
 .source-excerpt { margin: 30px 0; padding: 28px; background: #f1f1ea; border-left: 4px solid var(--green); border-radius: 0 14px 14px 0; font-size: 18px; }
 @media (max-width:850px) { .hero,.brief-header { display: grid; } .two-column,.brief-layout { grid-template-columns: 1fr; } .brief-sidebar { position: static; } .topbar { padding: 0 4vw; } .topbar-badges .badge-private { display: none; } .shell { padding-top: 38px; } .event-meta { grid-template-columns: 1fr; } .trace-list li { grid-template-columns: 70px 1fr; } .trace-list small { grid-column: 2; } .brief-main { padding: 26px; } }
+.connection-card { max-width: 720px; }
+.connection-card .button { margin: 10px 0; }
+.live-heading { margin: 30px 0 20px; align-items: end; }
+.inline-controls { display: flex; gap: 10px; }
+.inline-controls form { margin: 0; }
+.event-list { gap: 14px; }
+.event-row { display: flex; justify-content: space-between; gap: 24px; align-items: center; }
+.event-row h2 { margin-top: 14px; }
+.event-meta-single { grid-template-columns: 1fr; }

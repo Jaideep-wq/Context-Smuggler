@@ -1,0 +1,125 @@
+{% extends "base.html" %}
+{% macro claims(title, items) %}
+<section class="brief-section">
+  <h2>{{ title }}</h2>
+  {% if items %}
+  <ul class="claim-list">
+    {% for claim in items %}
+    <li>
+      <p>{{ claim.text }}</p>
+      <div class="citation-row">
+        <span class="confidence {{ claim.confidence.value }}">{{ claim.confidence.value }} confidence</span>
+        {% for evidence_id in claim.evidence_ids %}
+        {% set citation = citation_lookup[evidence_id] %}
+        <a class="citation" href="{{ citation.source_url }}" target="_blank" rel="noopener noreferrer">{{ citation.source.value|title }} · {{ citation.title }}</a>
+        {% endfor %}
+      </div>
+    </li>
+    {% endfor %}
+  </ul>
+  {% else %}
+  <p class="empty">No evidence-backed item was found for this section.</p>
+  {% endif %}
+</section>
+{% endmacro %}
+{% block title %}{{ view.event.title or "Calendar event" }} · Context Smuggler{% endblock %}
+{% block content %}
+<a class="back-link" href="/app">← Upcoming events</a>
+<section class="brief-header">
+  <div>
+    <p class="eyebrow">Owner-private event briefing{% if view.briefing %} · Version {{ view.briefing.version }}{% endif %}</p>
+    <h1>{{ view.event.title or "Untitled Calendar event" }}</h1>
+    <p class="hero-copy">Generated only from evidence visible to the signed-in Google account. Calendar remains read-only in Phase 3.</p>
+  </div>
+  <div class="status-stack">
+    {% if not view.eligibility.eligible %}
+    <span class="badge badge-partial">Skipped</span>
+    <span>{{ view.eligibility.reason.value|replace("_", " ") }}</span>
+    {% elif view.eligibility.reason.value == "cancelled" %}
+    <span class="badge badge-partial">Cancelled event</span>
+    <span>Briefing generated; Calendar publication disabled</span>
+    {% elif view.eligibility.reason.value == "declined" %}
+    <span class="badge badge-partial">Declined event</span>
+    <span>Briefing generated; Calendar publication disabled</span>
+    {% elif not view.event.attendees %}
+    <span class="badge badge-ready">Solo or personal event</span>
+    <span>Briefing generated without attendee requirements</span>
+    {% else %}
+    <span class="badge badge-ready">Briefing ready</span>
+    <span>Calendar-backed preparation</span>
+    {% endif %}
+  </div>
+</section>
+
+{% if view.briefing %}
+  {% if view.briefing.missing_sources %}
+  <aside class="notice warning"><strong>Some sources are unavailable or not connected.</strong> {{ view.briefing.missing_sources|map(attribute="value")|join(", ")|title }} were not searched, so this is not labeled “no context.”</aside>
+  {% endif %}
+  {% if view.context_outcome and view.context_outcome.value == "no_context_found" %}
+  <aside class="notice warning"><strong>No context found.</strong> Every enabled source was searched successfully and returned no useful context.</aside>
+  {% endif %}
+  <div class="brief-layout">
+    <article class="card brief-main">
+      {{ claims("Why this event matters", view.briefing.output.why) }}
+      <section class="brief-section">
+        <h2>Who is involved</h2>
+        {% if view.briefing.output.attendees %}
+        <ul class="claim-list">
+          {% for claim in view.briefing.output.attendees %}
+          <li><p>{{ claim.text }}</p><div class="citation-row"><span class="confidence {{ claim.confidence.value }}">{{ claim.confidence.value }} confidence</span>{% for evidence_id in claim.evidence_ids %}{% set citation = citation_lookup[evidence_id] %}<a class="citation" href="{{ citation.source_url }}" target="_blank" rel="noopener noreferrer">Calendar · {{ citation.title }}</a>{% endfor %}</div></li>
+          {% endfor %}
+        </ul>
+        {% else %}
+        <p class="empty">No attendees are listed. This event was still prepared as a solo or personal event.</p>
+        {% endif %}
+      </section>
+      {{ claims("Relevant history", view.briefing.output.history) }}
+      {{ claims("Previous decisions", view.briefing.output.decisions) }}
+      {{ claims("Open questions", view.briefing.output.open_questions) }}
+      {{ claims("Commitments", view.briefing.output.commitments) }}
+      {{ claims("Relevant documents and conversations", view.briefing.output.relevant_materials) }}
+      {{ claims("Suggested talking points", view.briefing.output.talking_points) }}
+      {% if view.briefing.output.uncertainties %}
+      <section class="brief-section"><h2>Uncertainty and source limits</h2><ul>{% for item in view.briefing.output.uncertainties %}<li>{{ item }}</li>{% endfor %}</ul></section>
+      {% endif %}
+    </article>
+    <aside class="brief-sidebar">
+      <section class="card">
+        <p class="eyebrow">Generated summary draft</p>
+        <h2>Calendar-safe summary</h2>
+        <p>{{ view.briefing.output.short_summary }}</p>
+        <p class="fine-print">This is generated content. It is not written to Google Calendar while Phase 3 uses read-only access.</p>
+      </section>
+      <section class="card">
+        <h2>Event details</h2>
+        <dl class="event-meta event-meta-single">
+          <div><dt>Starts</dt><dd>{{ view.event.start_at.strftime("%d %b · %H:%M %Z") }}</dd></div>
+          <div><dt>Your RSVP</dt><dd>{{ view.event.self_response_status.value }}</dd></div>
+          <div><dt>Status</dt><dd>{{ view.event.status.value }}</dd></div>
+          <div><dt>Visibility</dt><dd>{{ view.event.visibility }}</dd></div>
+        </dl>
+        {% if view.event.description %}<p class="event-description">Original Calendar note: {{ view.event.description }}</p>{% endif %}
+        <a class="citation" href="{{ view.event.source_url }}" target="_blank" rel="noopener noreferrer">Open source event in Google Calendar</a>
+      </section>
+      <section class="card">
+        <p class="eyebrow">Source coverage</p>
+        <div class="coverage"><span>Calendar searched</span>{% for source in view.briefing.missing_sources %}<span>{{ source.value|title }} unavailable or not connected</span>{% endfor %}</div>
+        <p>{{ view.briefing.citations|length }} validated source citation(s)</p>
+      </section>
+      <section class="card controls">
+        <h2>Manual refresh</h2>
+        <p class="fine-print">Re-read this event and regenerate only when its evidence fingerprint changes. No Calendar fields are changed.</p>
+        <form method="post" action="/app/events/{{ view.event_ref }}/refresh">
+          <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+          <button class="button primary" type="submit">Refresh event</button>
+        </form>
+      </section>
+    </aside>
+  </div>
+{% else %}
+<section class="card">
+  <h2>No briefing generated</h2>
+  <p>This event matched the deterministic skip rule: {{ view.eligibility.reason.value|replace("_", " ") }}.</p>
+</section>
+{% endif %}
+{% endblock %}

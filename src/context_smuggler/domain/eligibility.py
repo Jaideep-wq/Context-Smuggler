@@ -19,8 +19,6 @@ class EligibilityReason(StrEnum):
     EXPLICITLY_SKIPPED = "explicitly_skipped"
     SYSTEM_EVENT = "system_event"
     ALL_DAY = "all_day"
-    NO_ATTENDEES = "no_attendees"
-    NO_CONTEXT = "no_context"
     ROUTINE_EVENT = "routine_event"
 
 
@@ -28,6 +26,15 @@ class EligibilityReason(StrEnum):
 class EligibilityDecision:
     eligible: bool
     reason: EligibilityReason
+
+    @property
+    def calendar_publishable(self) -> bool:
+        """Return whether a generated summary may be written to this event."""
+
+        return self.eligible and self.reason not in {
+            EligibilityReason.CANCELLED,
+            EligibilityReason.DECLINED,
+        }
 
 
 SYSTEM_EVENT_TYPES = {
@@ -42,29 +49,22 @@ ROUTINE_TITLE_PATTERN = re.compile(
     r"coffee(?:\s+break)?|gym|workout|school\s+run)$",
     flags=re.IGNORECASE,
 )
-LOW_SIGNAL_TITLES = {"block", "busy", "calendar event", "hold", "meeting"}
 
 
 def classify_event(event: CalendarEvent) -> EligibilityDecision:
     """Classify a Calendar event without model input or provider side effects."""
 
-    if event.status is EventStatus.CANCELLED:
-        return EligibilityDecision(False, EligibilityReason.CANCELLED)
-    if event.self_response_status is ResponseStatus.DECLINED:
-        return EligibilityDecision(False, EligibilityReason.DECLINED)
     if "#nobrief" in f"{event.title}\n{event.description}".casefold():
         return EligibilityDecision(False, EligibilityReason.EXPLICITLY_SKIPPED)
     if event.event_type in SYSTEM_EVENT_TYPES:
         return EligibilityDecision(False, EligibilityReason.SYSTEM_EVENT)
+    if event.status is EventStatus.CANCELLED:
+        return EligibilityDecision(True, EligibilityReason.CANCELLED)
+    if event.self_response_status is ResponseStatus.DECLINED:
+        return EligibilityDecision(True, EligibilityReason.DECLINED)
     if event.is_all_day:
         return EligibilityDecision(False, EligibilityReason.ALL_DAY)
     normalized_title = " ".join(event.title.split())
     if ROUTINE_TITLE_PATTERN.fullmatch(normalized_title):
         return EligibilityDecision(False, EligibilityReason.ROUTINE_EVENT)
-    if not event.attendees:
-        return EligibilityDecision(False, EligibilityReason.NO_ATTENDEES)
-    if (
-        not normalized_title or normalized_title.casefold() in LOW_SIGNAL_TITLES
-    ) and not event.description.strip():
-        return EligibilityDecision(False, EligibilityReason.NO_CONTEXT)
     return EligibilityDecision(True, EligibilityReason.ELIGIBLE_MEETING)

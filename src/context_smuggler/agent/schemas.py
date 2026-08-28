@@ -18,7 +18,7 @@ class MeetingBriefOutput(BaseModel):
 
     title: str = Field(min_length=1, max_length=200)
     why: tuple[Claim, ...] = Field(min_length=1, max_length=3)
-    attendees: tuple[Claim, ...] = Field(min_length=1, max_length=20)
+    attendees: tuple[Claim, ...] = Field(max_length=20)
     history: tuple[Claim, ...] = Field(max_length=8)
     decisions: tuple[Claim, ...] = Field(max_length=8)
     open_questions: tuple[Claim, ...] = Field(max_length=8)

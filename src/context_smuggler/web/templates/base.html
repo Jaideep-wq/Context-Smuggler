@@ -8,9 +8,13 @@
   </head>
   <body>
     <header class="topbar">
-      <a class="brand" href="/demo"><span class="brand-mark">CS</span> Context Smuggler</a>
+      <a class="brand" href="/"><span class="brand-mark">CS</span> Context Smuggler</a>
       <div class="topbar-badges">
+        {% if request.app.state.settings.mock_mode %}
         <span class="badge badge-synthetic">Synthetic demo data</span>
+        {% else %}
+        <span class="badge badge-ready">Live Calendar test mode</span>
+        {% endif %}
         <span class="badge badge-private">Owner-private page</span>
       </div>
     </header>

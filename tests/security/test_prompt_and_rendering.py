@@ -12,7 +12,9 @@ from context_smuggler.services.retrieval import Retriever
 
 
 def test_provider_instructions_remain_inside_untrusted_evidence_packet() -> None:
-    workspace = SyntheticWorkspace.load(build_providers(Settings()).manifest_path)
+    workspace = SyntheticWorkspace.load(
+        build_providers(Settings.model_validate({"MOCK_MODE": True})).manifest_path
+    )
     retrieval = asyncio.run(Retriever(workspace).retrieve(workspace.event))
     injected = replace(
         retrieval.evidence[0],

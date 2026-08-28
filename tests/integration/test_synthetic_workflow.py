@@ -9,7 +9,12 @@ from context_smuggler.agent.synthesis import FakeSynthesizer
 from context_smuggler.composition import build_providers
 from context_smuggler.config import Settings
 from context_smuggler.domain.calendar_block import END_MARKER, START_MARKER
-from context_smuggler.domain.models import CalendarEvent, EventStatus, EvidenceSource
+from context_smuggler.domain.models import (
+    CalendarEvent,
+    EventStatus,
+    EvidenceSource,
+    ResponseStatus,
+)
 from context_smuggler.domain.records import JobTrigger, PublicationStatus
 from context_smuggler.domain.state import JobState
 from context_smuggler.services.retrieval import RetrievalResult
@@ -272,14 +277,47 @@ def test_concurrent_event_edit_is_preserved_and_calendar_publish_is_refused() ->
     assert START_MARKER not in demo.workspace.event.description
 
 
-def test_concurrent_cancellation_stops_publication() -> None:
+@pytest.mark.parametrize(
+    ("status", "response_status", "status_word"),
+    [
+        (EventStatus.CANCELLED, ResponseStatus.ACCEPTED, "cancelled"),
+        (EventStatus.CONFIRMED, ResponseStatus.DECLINED, "declined"),
+    ],
+)
+def test_initial_cancelled_or_declined_event_generates_private_only_briefing(
+    status: EventStatus,
+    response_status: ResponseStatus,
+    status_word: str,
+) -> None:
+    demo = runtime()
+    demo.workspace.event = replace(
+        demo.workspace.event,
+        status=status,
+        self_response_status=response_status,
+        etag=f"initial-{status_word}",
+    )
+
+    briefing = asyncio.run(demo.run_autonomous_cycle())
+
+    assert briefing is not None
+    assert briefing.publication_status is PublicationStatus.NOT_ATTEMPTED
+    assert status_word in briefing.output.why[0].text.casefold()
+    assert START_MARKER not in demo.workspace.event.description
+
+
+def test_concurrent_cancellation_regenerates_private_briefing_without_publication() -> None:
     demo = runtime()
     demo.workflow.synthesizer = EventMutatingSynthesizer(demo, cancel=True)
 
     briefing = asyncio.run(demo.run_autonomous_cycle())
 
-    assert briefing is None
-    assert demo.current_briefing() is None
+    assert briefing is not None
+    assert briefing.publication_status is PublicationStatus.NOT_ATTEMPTED
+    assert "cancelled" in briefing.output.why[0].text.casefold()
+    assert demo.current_briefing() is briefing
     assert START_MARKER not in demo.workspace.event.description
     latest_job = tuple(demo.repository.jobs_by_id.values())[-1]
-    assert latest_job.state is JobState.CANCELLED
+    assert latest_job.state is JobState.READY
+    assert any(
+        entry.action == "status_changed_during_synthesis" for entry in demo.repository.audit_entries
+    )

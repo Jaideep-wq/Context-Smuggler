@@ -8,7 +8,12 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, cast
 
-from context_smuggler.domain.calendar_block import strip_managed_block
+from context_smuggler.domain.calendar_block import (
+    END_MARKER,
+    START_MARKER,
+    MalformedManagedBlock,
+    strip_managed_block,
+)
 from context_smuggler.domain.models import (
     Attendee,
     CalendarEvent,
@@ -125,7 +130,33 @@ class SyntheticWorkspace:
 
     async def search_calendar(self, *, query: str, limit: int) -> tuple[EvidenceRecord, ...]:
         del query
-        return self._source_result(EvidenceSource.CALENDAR, self._calendar_evidence, limit)
+        current = self._calendar_evidence[0]
+        try:
+            description = strip_managed_block(self.event.description)
+        except MalformedManagedBlock:
+            marker_positions = tuple(
+                position
+                for marker in (START_MARKER, END_MARKER)
+                if (position := self.event.description.find(marker)) >= 0
+            )
+            first_marker = min(marker_positions, default=len(self.event.description))
+            description = self.event.description[:first_marker].rstrip()
+        attendee_names = ", ".join(
+            attendee.display_name or attendee.email for attendee in self.event.attendees
+        )
+        current = replace(
+            current,
+            title=self.event.title,
+            excerpt=(
+                f"Calendar event {self.event.title}. Status: {self.event.status.value}. "
+                f"Your RSVP: {self.event.self_response_status.value}. "
+                f"{description} Attendees: {attendee_names or 'none'}."
+            ),
+            occurred_at=self.event.start_at,
+            revision=self.event.etag,
+        )
+        evidence = [current, *self._calendar_evidence[1:]]
+        return self._source_result(EvidenceSource.CALENDAR, evidence, limit)
 
     async def search_gmail(self, *, query: str, limit: int) -> tuple[EvidenceRecord, ...]:
         del query

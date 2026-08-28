@@ -10,6 +10,7 @@ from fastapi import APIRouter, Form, HTTPException, Request, status
 from fastapi.responses import HTMLResponse, RedirectResponse
 from fastapi.templating import Jinja2Templates
 
+from context_smuggler.config import Settings
 from context_smuggler.domain.records import BriefingRecord
 from context_smuggler.services.runtime import DemoRuntime
 
@@ -23,7 +24,10 @@ class HealthResponse(TypedDict):
 
 
 def runtime(request: Request) -> DemoRuntime:
-    return cast(DemoRuntime, request.app.state.runtime)
+    candidate = request.app.state.runtime
+    if not isinstance(candidate, DemoRuntime):
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND)
+    return candidate
 
 
 def require_owner(request: Request) -> DemoRuntime:
@@ -41,8 +45,10 @@ def require_csrf(request: Request, token: str) -> DemoRuntime:
 
 
 @router.get("/", include_in_schema=False)
-async def root() -> RedirectResponse:
-    return RedirectResponse(url="/demo", status_code=status.HTTP_303_SEE_OTHER)
+async def root(request: Request) -> RedirectResponse:
+    settings = cast(Settings, request.app.state.settings)
+    target = "/demo" if settings.mock_mode else "/app"
+    return RedirectResponse(url=target, status_code=status.HTTP_303_SEE_OTHER)
 
 
 @router.get("/demo", response_class=HTMLResponse, include_in_schema=False)

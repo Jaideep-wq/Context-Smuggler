@@ -1,0 +1,81 @@
+{% extends "base.html" %}
+{% block title %}Calendar connection · Context Smuggler{% endblock %}
+{% block content %}
+<section class="hero">
+  <div>
+    <p class="eyebrow">Phase 3 · read-only Calendar</p>
+    <h1>Your real Calendar events, privately prepared.</h1>
+    <p class="hero-copy">Connect the dedicated synthetic Google test account. Context Smuggler reads upcoming event details and prepares meetings, solo reminders, cancelled events, and declined events; it does not change Calendar in this phase.</p>
+  </div>
+  <div class="hero-state">
+    <span class="pulse"></span>
+    <span><strong>{% if user %}Connected{% else %}Not connected{% endif %}</strong><br>Owner-authenticated session</span>
+  </div>
+</section>
+
+{% if not user %}
+<section class="card connection-card">
+  <p class="eyebrow">Google authorization</p>
+  <h2>Connect Calendar</h2>
+  <p>Use only the synthetic hackathon account. Consent requests identity plus read-only Calendar event access and offline access so later autonomous checks can run.</p>
+  <a class="button primary" href="/auth/google/start">Continue with Google</a>
+  <p class="fine-print">No Gmail, Drive, Calendar write, send, or calendar-management permission is requested here.</p>
+</section>
+{% else %}
+  {% if reconnect_required %}
+  <div class="notice warning">
+    Google Calendar authorization expired or was revoked. Reconnect before discovery can continue.
+    <a href="/auth/google/start"><strong>Reconnect Calendar</strong></a>
+  </div>
+  {% endif %}
+
+  <section class="section-heading live-heading">
+    <div>
+      <p class="eyebrow">Connected account</p>
+      <h2>{{ user.display_name }}</h2>
+      <p class="fine-print">{{ user.email }}</p>
+    </div>
+    <div class="inline-controls">
+      <form method="post" action="/app/calendar/refresh">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+        <button class="button secondary" type="submit">Refresh events</button>
+      </form>
+      <form method="post" action="/auth/disconnect">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+        <button class="button ghost" type="submit">Disconnect</button>
+      </form>
+    </div>
+  </section>
+
+  <section class="grid event-list">
+    {% for view in events %}
+    <article class="card event-row">
+      <div>
+        <div class="citation-row">
+          {% if not view.eligibility.eligible %}
+          <span class="badge badge-partial">Skipped · {{ view.eligibility.reason.value|replace("_", " ") }}</span>
+          {% elif view.eligibility.reason.value == "cancelled" %}
+          <span class="badge badge-partial">Cancelled · briefing available</span>
+          {% elif view.eligibility.reason.value == "declined" %}
+          <span class="badge badge-partial">Declined · briefing available</span>
+          {% elif not view.event.attendees %}
+          <span class="badge badge-ready">Solo or personal event</span>
+          {% else %}
+          <span class="badge badge-ready">Eligible meeting</span>
+          {% endif %}
+          {% if view.event.recurring_event_id %}<span class="citation">Recurring instance</span>{% endif %}
+        </div>
+        <h2>{{ view.event.title or "Private or untitled event" }}</h2>
+        <p class="fine-print">{{ view.event.start_at.strftime("%d %b %Y · %H:%M %Z") }} · {{ view.event.attendees|length }} attendee records</p>
+      </div>
+      <a class="button primary" href="/app/events/{{ view.event_ref }}">Open private context</a>
+    </article>
+    {% else %}
+    <article class="card">
+      <h2>No upcoming Calendar events found</h2>
+      <p class="fine-print">The read-only query checked the configured look-ahead window. Add a synthetic test meeting and refresh.</p>
+    </article>
+    {% endfor %}
+  </section>
+{% endif %}
+{% endblock %}

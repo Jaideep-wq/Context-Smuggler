@@ -26,5 +26,7 @@ def test_environment_example_contains_placeholders_not_secrets() -> None:
 
     assert "MOCK_MODE=true" in example
     assert "GOOGLE_CLOUD_PROJECT=\n" in example
-    assert "client_secret" not in example.lower()
+    assert "GOOGLE_OAUTH_CLIENT_SECRET=\n" in example
+    assert "SESSION_SECRET=\n" in example
+    assert "TOKEN_ENCRYPTION_KEY=\n" in example
     assert "private_key" not in example.lower()

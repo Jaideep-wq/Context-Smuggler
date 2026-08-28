@@ -1,9 +1,10 @@
 """Validated application settings."""
 
+from base64 import urlsafe_b64decode
 from functools import lru_cache
 from typing import Literal, Self
 
-from pydantic import Field, HttpUrl, model_validator
+from pydantic import Field, HttpUrl, SecretStr, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -38,6 +39,17 @@ class Settings(BaseSettings):
     google_cloud_location: str = Field(default="global", alias="GOOGLE_CLOUD_LOCATION")
     google_genai_use_vertexai: bool = Field(default=True, alias="GOOGLE_GENAI_USE_VERTEXAI")
     gemini_model: str = Field(default="gemini-3.5-flash", alias="GEMINI_MODEL")
+    google_oauth_client_id: SecretStr | None = Field(default=None, alias="GOOGLE_OAUTH_CLIENT_ID")
+    google_oauth_client_secret: SecretStr | None = Field(
+        default=None, alias="GOOGLE_OAUTH_CLIENT_SECRET"
+    )
+    google_oauth_redirect_uri: HttpUrl | None = Field(
+        default=None, alias="GOOGLE_OAUTH_REDIRECT_URI"
+    )
+    session_secret: SecretStr | None = Field(default=None, alias="SESSION_SECRET")
+    session_cookie_secure: bool = Field(default=False, alias="SESSION_COOKIE_SECURE")
+    token_encryption_key: SecretStr | None = Field(default=None, alias="TOKEN_ENCRYPTION_KEY")
+    token_encryption_key_version: int = Field(default=1, ge=1, alias="TOKEN_ENCRYPTION_KEY_VERSION")
 
     @model_validator(mode="after")
     def validate_meeting_timing(self) -> Self:
@@ -49,7 +61,35 @@ class Settings(BaseSettings):
             raise ValueError("GOOGLE_CLOUD_PROJECT is required when MODEL_MODE=adk")
         if self.model_mode == "adk" and not self.google_genai_use_vertexai:
             raise ValueError("MODEL_MODE=adk requires GOOGLE_GENAI_USE_VERTEXAI=true")
+        if not self.mock_mode:
+            missing = [
+                name
+                for name, value in (
+                    ("GOOGLE_OAUTH_CLIENT_ID", self.google_oauth_client_id),
+                    ("GOOGLE_OAUTH_CLIENT_SECRET", self.google_oauth_client_secret),
+                    ("SESSION_SECRET", self.session_secret),
+                    ("TOKEN_ENCRYPTION_KEY", self.token_encryption_key),
+                )
+                if value is None or not value.get_secret_value()
+            ]
+            if missing:
+                raise ValueError(f"Live mode requires: {', '.join(missing)}")
+            assert self.token_encryption_key is not None
+            try:
+                key = urlsafe_b64decode(self.token_encryption_key.get_secret_value())
+            except ValueError as error:
+                raise ValueError("TOKEN_ENCRYPTION_KEY must be URL-safe base64") from error
+            if len(key) != 32:
+                raise ValueError("TOKEN_ENCRYPTION_KEY must decode to exactly 32 bytes")
+        if self.app_env in {"staging", "production"} and not self.session_cookie_secure:
+            raise ValueError("SESSION_COOKIE_SECURE must be true outside local/test environments")
         return self
+
+    @property
+    def oauth_redirect_uri(self) -> str:
+        if self.google_oauth_redirect_uri is not None:
+            return str(self.google_oauth_redirect_uri)
+        return f"{str(self.base_url).rstrip('/')}/auth/google/callback"
 
 
 @lru_cache(maxsize=1)
