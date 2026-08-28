@@ -34,6 +34,18 @@ def test_contextual_lunch_and_learn_remains_eligible() -> None:
         ),
         (replace(event(), event_type=EventType.FOCUS_TIME), EligibilityReason.SYSTEM_EVENT),
         (replace(event(), is_all_day=True), EligibilityReason.ALL_DAY),
+        (
+            replace(event(), is_all_day=True, status=EventStatus.CANCELLED),
+            EligibilityReason.ALL_DAY,
+        ),
+        (
+            replace(
+                event(),
+                is_all_day=True,
+                self_response_status=ResponseStatus.DECLINED,
+            ),
+            EligibilityReason.ALL_DAY,
+        ),
         (replace(event(), title="Team lunch"), EligibilityReason.ROUTINE_EVENT),
         (replace(event(), title="Daily commute"), EligibilityReason.ROUTINE_EVENT),
     ],

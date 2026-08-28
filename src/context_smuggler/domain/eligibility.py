@@ -58,12 +58,12 @@ def classify_event(event: CalendarEvent) -> EligibilityDecision:
         return EligibilityDecision(False, EligibilityReason.EXPLICITLY_SKIPPED)
     if event.event_type in SYSTEM_EVENT_TYPES:
         return EligibilityDecision(False, EligibilityReason.SYSTEM_EVENT)
+    if event.is_all_day:
+        return EligibilityDecision(False, EligibilityReason.ALL_DAY)
     if event.status is EventStatus.CANCELLED:
         return EligibilityDecision(True, EligibilityReason.CANCELLED)
     if event.self_response_status is ResponseStatus.DECLINED:
         return EligibilityDecision(True, EligibilityReason.DECLINED)
-    if event.is_all_day:
-        return EligibilityDecision(False, EligibilityReason.ALL_DAY)
     normalized_title = " ".join(event.title.split())
     if ROUTINE_TITLE_PATTERN.fullmatch(normalized_title):
         return EligibilityDecision(False, EligibilityReason.ROUTINE_EVENT)

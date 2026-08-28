@@ -9,10 +9,12 @@ from urllib.parse import parse_qs, urlparse
 from fastapi import FastAPI
 from httpx import ASGITransport, AsyncClient, Response
 
+from context_smuggler.adapters.calendar_google import CalendarProviderError
 from context_smuggler.app import create_app
 from context_smuggler.auth.models import (
     AuthorizationRequest,
     OAuthCallbackResult,
+    OAuthError,
     OAuthIdentity,
     OAuthTokens,
     ReauthorizationRequired,
@@ -66,6 +68,7 @@ def live_event() -> CalendarEvent:
 class FakeOAuth:
     def __init__(self) -> None:
         self.revoked = False
+        self.unavailable = False
         self.omit_refresh_token = False
         self.revocations: list[str] = []
         self.exchanges: list[tuple[str, str, str]] = []
@@ -104,6 +107,8 @@ class FakeOAuth:
         )
 
     async def refresh(self, refresh_token: str) -> OAuthTokens:
+        if self.unavailable:
+            raise OAuthError("temporary OAuth failure")
         if self.revoked:
             raise ReauthorizationRequired("renew access")
         return OAuthTokens(
@@ -127,15 +132,7 @@ class FakeCalendar(CalendarGateway):
         self.access_token = access_token
         self.event = event
 
-    async def list_events(
-        self,
-        *,
-        starts_after: datetime,
-        starts_before: datetime,
-    ) -> tuple[CalendarEvent, ...]:
-        assert await self.access_token()
-        assert starts_after == NOW
-        assert starts_before == NOW + timedelta(hours=24)
+    def _events(self) -> tuple[CalendarEvent, ...]:
         declined = replace(
             self.event,
             event_id="declined-event",
@@ -172,10 +169,27 @@ class FakeCalendar(CalendarGateway):
         )
         return self.event, declined, cancelled, solo
 
+    async def list_events(
+        self,
+        *,
+        starts_after: datetime,
+        starts_before: datetime,
+    ) -> tuple[CalendarEvent, ...]:
+        assert await self.access_token()
+        assert starts_after == NOW
+        assert starts_before == NOW + timedelta(hours=24)
+        return self._events()
+
     async def get_event(self, event_id: str) -> CalendarEvent:
         assert await self.access_token()
-        assert event_id == self.event.event_id
-        return replace(self.event, description="Fresh Calendar description", etag='"fresh-etag"')
+        candidate = next(event for event in self._events() if event.event_id == event_id)
+        if candidate.event_id == self.event.event_id:
+            return replace(
+                candidate,
+                description="Fresh Calendar description",
+                etag='"fresh-etag"',
+            )
+        return candidate
 
     async def list_history(
         self,
@@ -200,14 +214,41 @@ class FakeCalendar(CalendarGateway):
         )
 
 
-def build_live_test_app() -> tuple[FastAPI, FakeOAuth]:
+class UnavailableCalendar(FakeCalendar):
+    async def list_events(
+        self,
+        *,
+        starts_after: datetime,
+        starts_before: datetime,
+    ) -> tuple[CalendarEvent, ...]:
+        del starts_after, starts_before
+        assert await self.access_token()
+        raise CalendarProviderError("temporary Calendar failure")
+
+
+class UpdatedBeforeOpenCalendar(FakeCalendar):
+    async def get_event(self, event_id: str) -> CalendarEvent:
+        assert await self.access_token()
+        candidate = next(event for event in self._events() if event.event_id == event_id)
+        return replace(
+            candidate,
+            title="Updated cancellation after discovery",
+            description="",
+            status=EventStatus.CANCELLED,
+            etag='"updated-after-discovery"',
+        )
+
+
+def build_live_test_app(
+    calendar_type: type[FakeCalendar] = FakeCalendar,
+) -> tuple[FastAPI, FakeOAuth]:
     settings = live_settings()
     oauth = FakeOAuth()
     event = live_event()
     runtime = LiveRuntime(
         settings,
         oauth=oauth,
-        calendar_factory=lambda access_token: FakeCalendar(access_token, event),
+        calendar_factory=lambda access_token: calendar_type(access_token, event),
         now=lambda: NOW,
     )
     return create_app(settings, live_runtime=runtime), oauth
@@ -386,6 +427,59 @@ def test_oauth_state_is_one_time_and_event_refs_are_tenant_isolated() -> None:
     assert bad_state.status_code == 400
     assert replay.status_code == 400
     assert cross_user.status_code == 404
+
+
+def test_transient_calendar_failure_renders_unavailable_state_without_false_empty_result() -> None:
+    async def exercise() -> Response:
+        application, _ = build_live_test_app(UnavailableCalendar)
+        transport = ASGITransport(app=application)
+        async with AsyncClient(transport=transport, base_url="http://test") as client:
+            callback = await connect(client, code="owner")
+            return await client.get(callback.headers["location"])
+
+    page = asyncio.run(exercise())
+
+    assert page.status_code == 200
+    assert "Google Calendar is temporarily unavailable" in page.text
+    assert "not a “no context” result" in page.text
+    assert "No upcoming Calendar events found" not in page.text
+    assert "Reconnect Calendar" not in page.text
+
+
+def test_transient_oauth_refresh_failure_renders_the_same_unavailable_state() -> None:
+    async def exercise() -> Response:
+        application, oauth = build_live_test_app()
+        transport = ASGITransport(app=application)
+        async with AsyncClient(transport=transport, base_url="http://test") as client:
+            callback = await connect(client, code="owner")
+            oauth.unavailable = True
+            return await client.get(callback.headers["location"])
+
+    page = asyncio.run(exercise())
+
+    assert page.status_code == 200
+    assert "Google Calendar is temporarily unavailable" in page.text
+    assert "No upcoming Calendar events found" not in page.text
+
+
+def test_event_page_rereads_changed_event_before_generating_briefing() -> None:
+    async def exercise() -> tuple[Response, Response]:
+        application, _ = build_live_test_app(UpdatedBeforeOpenCalendar)
+        transport = ASGITransport(app=application)
+        async with AsyncClient(transport=transport, base_url="http://test") as client:
+            callback = await connect(client, code="owner")
+            app_page = await client.get(callback.headers["location"])
+            event_ref = event_ref_for(app_page, "Apollo Launch Review")
+            event_page = await client.get(f"/app/events/{event_ref}")
+            return app_page, event_page
+
+    app_page, event_page = asyncio.run(exercise())
+
+    assert "Updated cancellation after discovery" not in app_page.text
+    assert event_page.status_code == 200
+    assert "Updated cancellation after discovery" in event_page.text
+    assert "Cancelled event" in event_page.text
+    assert "Calendar marks Updated cancellation after discovery as cancelled." in event_page.text
 
 
 def test_revoked_refresh_token_sets_clear_reconnect_state() -> None:

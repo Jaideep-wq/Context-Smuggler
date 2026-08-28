@@ -27,6 +27,10 @@
     Google Calendar authorization expired or was revoked. Reconnect before discovery can continue.
     <a href="/auth/google/start"><strong>Reconnect Calendar</strong></a>
   </div>
+  {% elif calendar_unavailable %}
+  <div class="notice warning">
+    Google Calendar is temporarily unavailable. No event search completed, so this is not a “no context” result. Try refreshing again shortly.
+  </div>
   {% endif %}
 
   <section class="section-heading live-heading">
@@ -47,6 +51,7 @@
     </div>
   </section>
 
+  {% if not calendar_unavailable %}
   <section class="grid event-list">
     {% for view in events %}
     <article class="card event-row">
@@ -77,5 +82,6 @@
     </article>
     {% endfor %}
   </section>
+  {% endif %}
 {% endif %}
 {% endblock %}
