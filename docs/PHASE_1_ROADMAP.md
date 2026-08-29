@@ -1,6 +1,6 @@
 # Context Smuggler — Phase 1 Product and Engineering Roadmap
 
-**Status:** Approved implementation roadmap; Milestones 1–2 complete, Milestone 3 reopened and in progress
+**Status:** Approved implementation roadmap; Milestones 1–3 complete, Milestone 4 not started
 **Plan date:** 2026-08-15 (Asia/Calcutta)  
 **Hackathon:** [All Things Agentic Hackathon](https://allthingsagentichackathon.devpost.com/)  
 **Recommended track:** **The Taskmaster**  
@@ -17,7 +17,7 @@
 
 Build a Python modular monolith on Cloud Run: FastAPI serves a small private web UI and internal worker endpoints; Cloud Scheduler runs a five-minute reconciliation tick; Cloud Tasks dispatches idempotent per-event work; Firestore stores job state, minimized evidence metadata, citations, and briefing versions; Secret Manager protects application secrets; a single Google ADK agent using Gemini 3.5 Flash on Vertex AI makes bounded semantic retrieval and synthesis decisions. Deterministic application code owns eligibility, scheduling, state transitions, retries, authorization, deduplication, claim validation, and publishing.
 
-The hackathon MVP remains meeting-first, but meaningful timed events do not require attendees to enter retrieval. Cancelled and declined events receive owner-private status-aware briefings and never receive Calendar description publication. Deterministic eligibility still skips explicit `#nobrief`, system, all-day, and obviously routine entries. `No context found` is a post-retrieval outcome only when every enabled source completed successfully and returned no useful evidence; disconnected or failed sources produce partial coverage instead. Complex personal planning and specialized schemas remain stretch work.
+The hackathon MVP remains meeting-first, but meaningful timed events do not require attendees to enter retrieval. Deterministic classification follows a fixed order: system, all-day, and `#nobrief` entries skip; cancelled and declined entries receive owner-private status-aware briefings; strong routine signals skip; strong meeting/work signals brief; and ambiguous events brief conservatively before connected-source retrieval. Attendee count is only a secondary signal. `No context found` is a post-retrieval outcome only when every enabled source completed successfully and returned no useful evidence; disconnected or failed sources produce partial coverage instead. Complex personal planning and specialized schemas remain stretch work.
 
 The MVP surfaces a briefing by updating a clearly delimited, app-managed block in the original Google Calendar event description. That block contains a short summary and an authenticated link to the detailed briefing page. The detailed page is stored as structured Firestore data and rendered by FastAPI after an ownership check. Because event descriptions or calendars can be shared, the short Calendar summary must always be disclosure-safe; only the linked detailed page remains private. The publisher updates only event copies the authenticated user can edit, preserves all description text outside its block, and never changes attendees, time, conferencing, reminders, or other event fields. [Google Calendar shared event properties](https://developers.google.com/workspace/calendar/api/concepts/inviting-attendees-to-events)
 
@@ -39,7 +39,7 @@ The smallest impressive slice is also the first demoable product: a synthetic pr
 | At least one Google Cloud infrastructure service | **Verified.** Examples include Cloud Run, Firestore, Pub/Sub, Cloud SQL, and GKE. | Use Cloud Run, Firestore, Cloud Tasks, Cloud Scheduler, Secret Manager, and Vertex AI. | Architecture diagram and Cloud Console proof. | Low. |
 | Built and deployed on Google Cloud | **Verified.** App need not remain live at submission/judging, but clear proof of deployment is mandatory. | Deploy web/worker container to Cloud Run and use managed GCP services. | `.run.app` URL, Cloud Run revision, task/log trace, Vertex AI call in demo. | Medium until deployment is completed early enough to debug IAM. |
 | Working functionality consistent with video/write-up | **Verified.** Rules require the project to install/run consistently and match submitted claims. | Demo only implemented behaviors; label mock mode and synthetic data explicitly. | Reproducible acceptance run and tagged release. | Medium. |
-| Authorized third-party APIs/data | **Verified.** Rules require authorization and license compliance. | Use the developer’s own synthetic Google Workspace test data and user-granted OAuth. Notion is not core. | README data provenance and test-account statement. | Medium because Gmail/Drive scopes are restricted. |
+| Authorized third-party APIs/data | **Verified.** Rules require authorization and license compliance. | s’s own synthetic Google Workspace test data and user-granted OAuth. Notion is not core. | README data provenance and test-account statement. | Medium because Gmail/Drive scopes are restricted. |
 | English support | **Verified.** App and submission must support English; video must be English or subtitled. | MVP UI, briefing, README, and video in English. | Submission artifacts. | Low. |
 | Originality/IP/privacy compliance | **Verified.** Submission must be owned by entrant and not violate IP, privacy, publicity, or other rights. | Synthetic people, companies, messages, files, and logos only in public artifacts. | Seed-data license/provenance; video review. | Low with disciplined review. |
 
@@ -114,11 +114,11 @@ Meeting preparation is not primarily a writing problem; it is a discovery and pr
 
 ## 2.1.1 Product model
 
-Google Calendar represents meetings, appointments, deadlines, reminders, travel, focus time, birthdays, and other entries as events. The MVP produces `MEETING_BRIEF` only for eligible meeting-like normal events, normally containing attendees. Everything else is skipped with a visible deterministic reason; the model does not decide eligibility. `PERSONAL_EVENT_BRIEF` is a stretch extension that must reuse the same security, citation, and publishing controls after the meeting MVP passes.
+Google Calendar represents meetings, appointments, deadlines, reminders, travel, focus time, birthdays, and other entries as events. The MVP produces `MEETING_BRIEF` for eligible meeting/work events and conservatively includes ambiguous timed events even when attendees are absent. Strong routine and system signals skip with a visible deterministic reason; the model does not decide eligibility. `PERSONAL_EVENT_BRIEF` is a stretch extension that must reuse the same security, citation, and publishing controls after the meeting MVP passes.
 
 ## 2.2 Target user
 
-Primary: an individual knowledge worker who relies on Google Calendar for meetings and has relevant context in Gmail and Drive.
+Primary: an individual knowledge worker who relies on Google Calendar for meetings and has relevant context in Gmail, Drive, and an approved collaboration workspace.
 
 Initial persona: a product lead preparing for a recurring cross-functional review. They need attendee history, decisions, commitments, unanswered questions, and document links without asking a bot.
 
@@ -150,14 +150,15 @@ Secondary later: founders, account managers, recruiters, consultants, and resear
 - Broad web search or data enrichment outside the user’s connected sources.
 - Perfect organizational search, OCR for every binary attachment, or a general-purpose vector platform.
 - Public production OAuth verification during the hackathon.
-- Notion as a required datastore or UI.
+- Notion as a required datastore or UI, broad Notion workspace search, or more than one collaboration connector in the hackathon MVP.
+- Microsoft Teams, Google Chat, Jira, and GitHub retrieval in the hackathon MVP.
 
 ## 2.6 Core user journey
 
-1. The user signs in and grants Calendar event read/write access after a clear warning that generated summary text may be visible to attendees or anyone who can view the user’s calendar. Gmail and Drive are requested incrementally with clear explanations.
+1. The user signs in and grants Calendar event read/write access after a clear warning that generated summary text may be visible to attendees or anyone who can view the user’s calendar. Gmail, Drive, and the selected collaboration source are requested incrementally with clear explanations.
 2. The service periodically reconciles the next 24 hours of Calendar events.
-3. Deterministic policy classifies each event as an eligible briefing candidate or skipped, records the reason, and schedules candidates for T−45. Attendees are a retrieval signal, not an eligibility requirement.
-4. At due time, the worker collects Calendar signals, attendees, previous instances, direct attachments, Gmail threads, and Drive documents under strict budgets.
+3. Deterministic policy applies the approved order: system/all-day/`#nobrief` skip; cancelled/declined receive private status briefs; strong routine signals skip; strong meeting/work signals brief; ambiguous events brief conservatively. Attendees are a secondary retrieval/UI signal, not an eligibility requirement.
+4. At due time, the worker collects Calendar signals, attendees, previous instances, direct attachments, Gmail threads, Drive documents including relevant Meet transcript artifacts, and one approved collaboration source under strict budgets.
 5. The agent chooses bounded follow-up searches and synthesizes the typed meeting briefing from normalized evidence.
 6. Deterministic validators check schema, citations, ownership, source IDs, and event freshness.
 7. The service publishes a private detailed page and, for active non-declined events only, inserts or replaces one labeled Context Smuggler block when the event copy is editable; publication failure leaves the page available and marks the result `PARTIALLY_COMPLETE`.
@@ -173,7 +174,7 @@ Secondary later: founders, account managers, recruiters, consultants, and resear
 | FR-02 | Connect Calendar with offline access and incremental OAuth. | Must |
 | FR-03 | Reconcile upcoming events every five minutes and schedule eligible events idempotently. | Must |
 | FR-04 | Extract title, description, attendees, organizer, attachments, links, recurrence, timing, RSVP, visibility, and prior-instance signals. | Must |
-| FR-05 | Retrieve Calendar history, Gmail messages/threads, Drive files/content, and direct attachments through the user’s permissions. | Must |
+| FR-05 | Retrieve Calendar history, Gmail messages/threads, Drive files/content including relevant Meet transcript documents, direct attachments, and one approved collaboration source through the user’s permissions. | Must |
 | FR-06 | Normalize, deduplicate, rank, cap, and record evidence provenance. | Must |
 | FR-07 | Generate the typed briefing schema with all applicable event sections; attendees may be empty. | Must |
 | FR-08 | Require citations for factual claims and validate cited IDs against supplied evidence. | Must |
@@ -187,12 +188,14 @@ Secondary later: founders, account managers, recruiters, consultants, and resear
 | FR-16 | Show generation status/history and citation previews without exposing raw source content. | Should |
 | FR-17 | Calendar Workspace add-on event card. | Should/stretch |
 | FR-18 | Optional Notion publication per user. | Stretch |
-| FR-19 | Deterministically classify every discovered item before retrieval as an eligible briefing candidate or skipped; no-attendee, cancelled, and declined events remain candidates. | Must |
+| FR-19 | Deterministically classify every discovered item in the approved order; no-attendee and ambiguous events remain candidates, while cancelled and declined events receive private status briefings. | Must |
 | FR-20 | Honor `#nobrief` as an unconditional skip override. | Must |
 | FR-21 | Generate meetings at T−45, publish by T−30, and run the revision-gated freshness check at T−10. | Must |
 | FR-22 | Show briefing type, trigger rule, user override, eligibility reason, and skip reason in the private UI. | Must |
 | FR-23 | Reserve `No context found` for attempts in which every enabled source succeeded and produced no useful evidence; otherwise show unavailable or partial coverage. | Must |
 | FR-24 | Add specialized personal schemas, `#brief`, and personal timing/retrieval rules only as a stretch feature after the meeting MVP passes. | Stretch |
+| FR-25 | Treat attendee absence only as secondary UI/retrieval context (`No attendees listed`), never as a personal-event classification. | Must |
+| FR-26 | Route every source through a provider-neutral connector boundary and enable exactly one collaboration connector in Phase 4: Slack by default, or linked/shared Notion as the fallback. | Must |
 
 ## 2.8 Non-functional requirements
 
@@ -303,7 +306,7 @@ This slice is Milestone 2 and must be demoable before live Google integration. R
 |---|---|---|
 | How the briefing appears from Calendar | A short summary and authenticated private-page link inside a clearly labeled `Context Smuggler Brief` block at the end of the original event description. | This follows the user’s chosen direct Calendar experience. The block or calendar may be shared, so it contains only synthetic/demo-safe or disclosure-safe summary text—not private evidence, citations, relationship history, sensitive logistics, or conclusions. [Shared event properties](https://developers.google.com/workspace/calendar/api/concepts/inviting-attendees-to-events) |
 | Where details live | Firestore structured record rendered by a private FastAPI page. | Best combination of job state, typed citations, versioning, authorization, GCP proof, and UI control. |
-| Classification and eligibility | Deterministic code identifies briefing candidates before retrieval/model use. Attendees are optional; cancelled and declined events generate private-only status briefs. System, all-day, `#nobrief`, and routine entries skip. `No context` is decided only after retrieval. | Preserves useful context for solo/status events while keeping noisy system entries and model authority bounded. |
+| Classification and eligibility | Deterministic code applies a fixed order before retrieval/model use: system/all-day/`#nobrief` skip; cancelled/declined generate private-only status briefs; strong routines skip; strong meeting/work signals brief; ambiguous entries brief conservatively. Attendee absence appears only as `No attendees listed`. `No context` is decided only after retrieval. | Preserves useful context without labeling every no-attendee item personal or allowing the model to control eligibility. |
 | When generated | Meetings generate at T−45, publish by T−30, and run a revision-gated preflight at T−10; new meetings inside 45 minutes use the bounded last-minute path. | One clear schedule makes the meeting MVP easier to demonstrate and harden. |
 | Manual refresh | Button on detailed page; status appears immediately; request has an idempotency key derived from event version and a short coalescing window. | Useful but secondary to autonomy. The managed Calendar block links to this page. |
 | Update detection | MVP: event fingerprint each tick plus stored source revision checks at T−10. Should-have: Calendar push notification as hint plus incremental sync. | Calendar push messages contain no changed resource body, channels expire, and renewal is manual, so scheduled reconciliation remains the correctness path. [Push notifications](https://developers.google.com/workspace/calendar/api/guides/push) |
@@ -326,18 +329,20 @@ The meeting-first MVP policy runs before scheduling and records `event_classific
 Evaluation order:
 
 1. If the title or user-authored description contains the exact `#nobrief` tag, skip `USER_NOBRIEF`; this wins over every other rule.
-2. Skip birthdays, holidays, working-location, out-of-office, and focus-time event types by default.
+2. Skip birthdays, holidays, working-location, out-of-office, focus-time, and all-day event types by default.
 3. If cancelled, classify `CANCELLED_PRIVATE_BRIEF`; retrieve and synthesize, but forbid Calendar publication.
 4. If the authenticated user declined, classify `DECLINED_PRIVATE_BRIEF`; retrieve and synthesize, but forbid Calendar publication.
-5. Skip all-day entries and obviously routine entries such as lunch, gym, and commute in the meeting-first MVP.
-6. Otherwise classify the timed event as a briefing candidate. Attendees improve retrieval but are not required.
-7. Decide `NO_CONTEXT_FOUND` only after every enabled source returns successfully with no useful evidence. Any disconnected, unauthorized, timed-out, or failed source yields partial/unavailable coverage instead.
-
+5. Strong meeting/work signals—such as meeting vocabulary, another attendee, or a relevant attachment—make the timed event eligible even when it recurs.
+6. Strong routine signals—such as a cadence word combined with an ordinary personal routine and no meeting/work signal—classify `ROUTINE_EVENT` and skip retrieval/model use.
+7. Otherwise classify the timed event as an eligible briefing candidate and search conservatively. Ambiguity is not a skip reason.
+8. Display `No attendees listed` only as secondary context; never use attendee absence as the primary event category.
+9. Decide `NO_CONTEXT_FOUND` only after every enabled source returns successfully with no useful evidence. Any disconnected, unauthorized, timed-out, or failed source yields partial/unavailable coverage instead.
 Representative outcomes:
 
 | Classification | Examples |
 |---|---|
-| Eligible briefing | Product review; customer call; interview; recurring team sync; meaningful timed solo reminder; cancelled or declined status review (private-only). |
+| Eligible briefing | Product review; customer call; interview; recurring team sync; Baseframe meeting with no attendees; ambiguous timed event (searched conservatively); cancelled or declined status review (private-only). |
+| Routine skip | Daily workout; recurring commute; daily personal session with no meeting/work signals. |
 | Normally skipped | Birthday; holiday; working location; out of office; focus time; all-day entry; lunch; gym; `#nobrief`. |
 
 Stretch: add specialized `PERSONAL_EVENT_BRIEF` behavior only after the meeting release gate passes. It may support explicit `#brief`, all-day deadlines, appointments, reservations, preparation tasks, travel, and different timing while reusing the same permissions, citations, privacy, and conflict-safe publishing controls.
@@ -453,7 +458,10 @@ flowchart LR
     RET --> CAL["Google Calendar API"]
     RET --> GMAIL["Gmail API"]
     RET --> DRIVE["Drive API"]
-    RET -. optional .-> NOTION["Notion API"]
+    DRIVE --> MEET["Meet transcript documents"]
+    RET --> COLLAB{"Selected collaboration connector"}
+    COLLAB --> SLACK["Slack API preferred"]
+    COLLAB -. fallback .-> NOTION["Linked/shared Notion pages"]
     AGENT -->|"structured calls"| GEM["Gemini 3.5 Flash\nVertex AI"]
 
     POLICY --> FS
@@ -473,7 +481,7 @@ flowchart LR
 1. **Web/API:** login, OAuth callbacks, source connection status, briefing pages, preferences, manual refresh.
 2. **Reconciler:** scans the bounded event horizon, deterministically classifies events, applies overrides/eligibility, calculates the applicable due rule, checks stale leases, and creates jobs/tasks only for eligible events.
 3. **Workflow engine:** owns state transitions, leases, checkpoints, retries, and event-version checks.
-4. **Provider adapters:** Calendar, Gmail, Drive, optional Notion; each enforces scopes, timeouts, field masks, query budgets, and URL construction.
+4. **Provider adapters and connector registry:** Calendar, Gmail, Drive/Meet artifacts, and exactly one selected collaboration connector; each enforces scopes, timeouts, field masks, query budgets, and trusted URL construction.
 5. **Retrieval/ranking:** query plans, evidence normalization, content hashing, deduplication, deterministic scores, bounded semantic reranking.
 6. **ADK agent:** only semantic retrieval decisions and structured briefing synthesis; it has no credential, state-transition, or publication authority.
 7. **Validation/publishing:** schema validation, claim/citation checks, freshness guard, Firestore commit, and conflict-safe replacement of one managed description block.
@@ -663,8 +671,9 @@ The query planner has two layers. A deterministic layer always creates safe base
 1. Direct attachments and URLs (highest priority; no search needed).
 2. Previous five instances of the same recurring series, then title/attendee-matched events from the previous 180 days.
 3. Gmail queries for exact attendee addresses/domains plus distinctive title concepts, primarily within 180 days, with a tighter 30-day query for recent updates.
-4. Drive searches for exact project phrases/names and relevant recently modified files.
-5. One optional follow-up query per source when the top evidence exposes a strong unresolved entity not present in the original event.
+4. Drive searches for exact project phrases/names, relevant recently modified files, and Meet transcript documents already available through the user’s Drive permissions.
+5. Search exactly one enabled collaboration connector using sanitized title concepts, attendee identities, and bounded time windows.
+6. One optional follow-up query per source when the top evidence exposes a strong unresolved entity not present in the original event.
 
 All provider query strings are built by adapters, not concatenated model text. Quotes, apostrophes, backslashes, operators, lengths, dates, and OR-clause counts are sanitized.
 
@@ -697,10 +706,15 @@ All provider query strings are built by adapters, not concatenated model text. Q
 - Prior generated briefings are navigation aids, not independent facts. A prior claim may be reused only by rehydrating its original citations or explicitly labeling it “previous Context Smuggler inference.”
 - Include cancelled prior instances only as scheduling history, not decision evidence.
 
-## 8.5 Optional Notion retrieval
+## 8.5 Collaboration connector policy
 
-Notion is behind an adapter feature flag and is not on the critical path. If implemented, use user OAuth, search only pages the integration can access, preserve Notion page/block IDs and URLs, apply the same evidence schema and prompt-injection controls, and expose source coverage separately. No job should become failed solely because Notion is disconnected.
+Phase 4 implements a provider-neutral connector contract and enables exactly one live collaboration source. Slack is the default when a synthetic workspace and app installation are available. Use read-only search/history access, strict query and result budgets, provider permalinks, minimized excerpts, and no write scopes. Slack’s legacy `search.messages` method and newer Real-time Search API have different availability and installation requirements, so live access must be validated before committing the milestone to Slack. [Slack message search](https://docs.slack.dev/reference/methods/search.messages/) [Slack Real-time Search](https://docs.slack.dev/apis/web-api/real-time-search-api/)
 
+If Slack access cannot be made reliable quickly, switch once to Notion. The fallback reads only explicitly linked or integration-shared pages, preserves page/block IDs and URLs, and does not attempt exhaustive workspace search. Notion search is permission- and indexing-limited, so coverage must be shown honestly. [Notion API overview](https://developers.notion.com/guides/get-started/overview) [Notion search limitations](https://developers.notion.com/reference/search-optimizations-and-limitations)
+
+Google Meet is not a separate chat connector in the MVP. Relevant transcript documents are retrieved as Drive artifacts after they exist; live transcription and meeting-bot participation remain out of scope. [Meet artifacts](https://developers.google.com/workspace/meet/api/guides/artifacts)
+
+Every collaboration result uses the same evidence schema, permission checks, prompt-injection defenses, citation resolution, source-coverage reporting, and partial-failure behavior. Microsoft Teams, Google Chat, Jira, GitHub, broad Notion search, and a second collaboration connector are deferred.
 ## 8.6 Evidence normalization
 
 Each candidate becomes an `EvidenceRecord` with:
@@ -1017,7 +1031,7 @@ Audit records are privacy-safe and do not include source content, titles, attend
 1. Server-side authorization-code flow with Google Identity Services, HTTPS redirect, one-time `state`, nonce, and PKCE.
 2. Initial sign-in requests `openid email profile` and Calendar read. Enabling publication incrementally requests Calendar event write after the user acknowledges that the description summary may be visible to attendees or calendar viewers even when an event has no attendees. Request `access_type=offline` because work occurs without the user; Google documents offline access as required for predetermined/background API calls. [Web-server OAuth](https://developers.google.com/identity/protocols/oauth2/web-server)
 3. Inspect granted scopes after callback; never assume all requested scopes were granted.
-4. Incremental consent buttons request Gmail, Drive, and Calendar event write only when the user enables each feature. Use `include_granted_scopes=true`.
+4. Incremental consent buttons request Gmail, Drive, Calendar event write, and the selected collaboration source only when the user enables each feature. Google consent uses `include_granted_scopes=true`; collaboration OAuth remains a separate provider flow with an independently encrypted token.
 5. Verify ID token issuer/audience/expiry/nonce; use Google `sub` as identity.
 6. Store encrypted refresh token; issue a short server session in a Secure, HttpOnly, SameSite=Lax cookie. Rotate session on login/privilege change.
 7. Manual disconnect revokes the token where possible, deletes ciphertext, stops watches/jobs, optionally removes only currently owned/unchanged managed description blocks, and starts data deletion.
@@ -1031,9 +1045,11 @@ Audit records are privacy-safe and do not include source content, titles, attend
 | Calendar description publication | `https://www.googleapis.com/auth/calendar.events` | Read/write events on calendars the user can access. This broader sensitive scope is required to patch descriptions on existing events and is a material consent/security cost of the chosen UX. [Calendar scopes](https://developers.google.com/workspace/calendar/api/auth) |
 | Gmail connection | `https://www.googleapis.com/auth/gmail.readonly` | Required for search plus message content. **Restricted.** `gmail.metadata` cannot use the `q` search parameter and cannot support the product. |
 | Drive connection | `https://www.googleapis.com/auth/drive.readonly` | Autonomous search and read of relevant files. **Restricted.** Offer transparent explanation; future Picker mode can use `drive.file`. |
+| Slack connection (preferred) | Minimum provider-approved read-only search/history scopes required by the chosen Slack API | Search only accessible synthetic-workspace messages; request no write scopes and validate API/app availability before implementation. |
+| Notion connection (fallback) | Read content explicitly shared with the integration | Read linked/shared pages only; do not request insert/update capabilities or claim exhaustive workspace coverage. |
 | Calendar add-on later | `calendar.addons.execute`, `calendar.addons.current.event.read` | Only if the optional add-on is built; do not request now. |
 
-No Gmail modify/send, no full-calendar management scope, no Drive write, and no Notion scope unless that publisher/source is explicitly enabled. The Calendar adapter itself enforces a field-level allowlist so the granted event-write scope can only be used for the `description` field.
+No Gmail modify/send, no full-calendar management scope, no Drive write, no collaboration-provider write scope, and no Notion scope unless the fallback connector or optional publisher is explicitly enabled. The Calendar adapter itself enforces a field-level allowlist so the granted event-write scope can only be used for the `description` field.
 
 ## 10.3 Token encryption and storage
 
@@ -1133,7 +1149,7 @@ Cloud Run service timeouts can be configured up to 60 minutes, but long connecti
 
 ## 11.4 Partial source failures and safe degradation
 
-- Calendar event access is required. Gmail/Drive/Notion are independently optional at run time.
+- Calendar event access is required. Gmail, Drive, and the selected collaboration connector are independently degradable at run time; source coverage distinguishes disconnected, unavailable, failed, and successfully empty sources.
 - If one source fails, synthesize from successful sources only and include a coverage warning; no section may imply the missing source was searched successfully.
 - If the model fails but deterministic extraction finds usable Calendar details or trusted direct links, publish a minimal private Calendar-only brief for last-minute scenarios; attendees are not required. Otherwise mark failed and retry.
 - If citations do not validate, drop unsupported claims/sections or fail; never publish uncited factual prose.
@@ -1648,32 +1664,31 @@ Capture these during a rehearsal; do not navigate through secrets, OAuth credent
 
 **Dependencies:** Milestones 1–2; Google Cloud OAuth client and dedicated synthetic test account; secrets configured outside the repository.
 
-**Acceptance criteria:** The user can connect and disconnect the synthetic Google account; a real meeting or meaningful no-attendee event opens an owner-only generated briefing page; cancelled/declined events open status-aware private briefings and never publish to Calendar; no reason is invented; disconnected Gmail/Drive appear as unavailable rather than `No context found`; skipped events invoke no model; recurring instances have stable identities; revoked or expired authorization produces a clear reconnect state; mock mode still passes unchanged.
+**Acceptance criteria:** The user can connect and disconnect the synthetic Google account; a real meeting or meaningful no-attendee event opens an owner-only generated briefing page; `Baseframe meeting` remains eligible without attendees; `Daily goon sesh` is a routine skip when no meeting/work evidence exists; ambiguous events brief conservatively; cancelled/declined events open status-aware private briefings and never publish to Calendar; no reason is invented; disconnected Gmail/Drive appear as unavailable rather than `No context found`; skipped events invoke no model; recurring instances have stable identities; revoked or expired authorization produces a clear reconnect state; mock mode still passes unchanged.
 
-**Tests required:** OAuth state/nonce/session/CSRF tests; Calendar fixture contracts; no-attendee, recurring, cancellation, decline, privacy, all-day, and last-minute cases; complete-search versus unavailable-source no-context tests; cross-user access denial; live synthetic Calendar smoke test.
+**Tests required:** OAuth state/nonce/session/CSRF tests; Calendar fixture contracts; explicit strong-routine, strong-meeting/work, ambiguous, attendee-less, recurring, cancellation, decline, privacy, all-day, and last-minute cases; UI assertions that attendee absence is only the secondary `No attendees listed` tag; complete-search versus unavailable-source no-context tests; cross-user access denial; live synthetic Calendar smoke test.
 
 **Principal risks:** OAuth test-token expiry, scope warnings, recurring-event identity, and accidental exposure of private event data.
 
 **If time is short:** Support one calendar and scheduled list polling; defer incremental sync tokens, non-primary calendars, Calendar watches, and all Calendar writes to Milestone 5.
 
-## Milestone 4 — Gmail and Drive retrieval with citations (3 days; target 2026-08-22–24)
+## Milestone 4 — Connected context retrieval with citations (3 days; target 2026-08-29–30)
 
-**Objective:** Replace synthetic retrieval with real Gmail and Drive evidence while preserving source traceability and safe partial results.
+**Objective:** Replace synthetic retrieval with real Gmail, Drive, Meet-transcript, and one collaboration-source evidence path while preserving traceability and safe partial results.
 
-**Deliverables:** incremental Gmail and Drive consent; bounded Gmail search/fetch/MIME parsing; Drive search/metadata/export and direct attachment resolution; evidence normalization, deduplication, recency handling, and cross-source ranking; stable source links; typed citation validation; source coverage and reconnect states; minimized evidence persistence.
+**Deliverables:** a provider-neutral source connector registry; incremental Gmail and Drive consent; bounded Gmail search/fetch/MIME parsing; Drive search/metadata/export, direct attachment resolution, and Meet transcript-document handling; exactly one collaboration connector—Slack by default when synthetic workspace access is ready, otherwise linked/shared Notion pages; evidence normalization, deduplication, recency handling, cross-source ranking, stable source links, typed citation validation, coverage/reconnect states, and minimized evidence persistence.
 
-**Components affected:** Gmail and Drive adapters, retrieval/ranking, evidence and citation models, onboarding UI, briefing page, contract/security/evaluation tests.
+**Components affected:** source connector ports/registry, Gmail and Drive adapters, selected Slack or Notion adapter, retrieval/ranking, evidence and citation models, onboarding UI, briefing page, contract/security/evaluation tests, and mock collaboration fixtures.
 
-**Dependencies:** Milestones 2–3 and approval to use restricted Google scopes with a synthetic test account.
+**Dependencies:** Milestones 2–3; approval to use restricted Google scopes with a synthetic test account; and either a synthetic Slack workspace/app installation or a synthetic Notion workspace shared with the integration.
 
-**Acceptance criteria:** The Apollo meeting retrieves the correct decision and open question from Gmail and the current launch brief from Drive; obsolete and unrelated items are excluded or downranked; every factual claim opens a valid permitted source; a Gmail or Drive failure yields an honest partial briefing; no full email or document body is persisted.
+**Acceptance criteria:** The Apollo meeting retrieves the correct decision and open question from Gmail, the current launch brief and relevant Meet transcript document from Drive, and one useful permitted item from the selected collaboration source. Obsolete and unrelated items are excluded or downranked; every factual claim opens a valid permitted source; any one-source failure yields an honest partial briefing; no full email, document, or message body is persisted; enabling a second collaboration connector is impossible in the MVP configuration.
 
-**Tests required:** Gmail MIME/query/pagination/thread tests; Drive query/export/permission/revision tests; cross-source dedupe and ranking goldens; citation membership/link validation; prompt-injection, logging-redaction, and live synthetic source tests.
+**Tests required:** Gmail MIME/query/pagination/thread tests; Drive query/export/permission/revision and Meet-artifact tests; selected collaboration-provider contract tests; connector-registry exclusivity tests; cross-source dedupe/ranking goldens; citation membership/link validation; prompt-injection, logging-redaction, permission-boundary, partial-failure, and live synthetic-source tests.
 
-**Principal risks:** restricted-scope OAuth warnings, parser/export edge cases, excessive retrieval, source-link behavior across accounts, and retrieval quality.
+**Principal risks:** restricted-scope OAuth warnings, Slack API/app availability, Notion search limitations, parser/export edge cases, excessive retrieval, source-link behavior across accounts/workspaces, and retrieval quality.
 
-**If time is short:** Limit Gmail to the top 20 messages and Drive to attached or top-ranked Google Docs/plain-text files. Keep citations, minimization, and partial-source behavior.
-
+**If time is short:** Keep Gmail to the top 20 messages, Drive to attached/top-ranked text-friendly files, and exactly one narrowly bounded collaboration connector. If Slack access is blocked, switch once to linked/shared Notion rather than building both. Keep citations, minimization, and partial-source behavior; defer a second connector, Microsoft Teams, Google Chat, Jira, GitHub, broad Notion search, and live transcription.
 ## Milestone 5 — Autonomous scheduling and safe Calendar updates (3 days; target 2026-08-25–27)
 
 **Objective:** Make the meeting workflow autonomous, durable, refreshable, and safe when updating the existing event description.
@@ -1854,10 +1869,10 @@ Scale: Likelihood (L) and Impact (I) are 1–5. Score = L×I. Owners are impleme
 | 10 | API quotas/rate limits/model latency | 3 | 4 | 12 | Per-user/global budgets, queue concurrency, field masks, caching/revision checks, jittered backoff, partial mode, max instances. Validate quotas early. |
 | 11 | Source prompt injection/data exfiltration | 3 | 4 | 12 | Source-as-data delimiters, no write tools/credentials, typed tool policy, sanitizer, allowlisted URLs, adversarial fixtures, output validation. |
 | 12 | Firestore/Cloud Tasks/IAM deployment friction | 3 | 3 | 9 | Deploy by Aug 28, minimal service topology, emulator first, documented service-account matrix, fallback gcloud commands. |
-| 13 | Notion scope creep | 4 | 2 | 8 | Feature flag and adapter boundary; no Notion work before RC; Firestore page is final default. |
+| 13 | Collaboration connector scope or authentication blocks Phase 4 | 4 | 3 | 12 | One connector contract and one live provider only; validate Slack workspace/app access first, switch once to linked/shared Notion if blocked, and keep every connector read-only and synthetic. |
 | 14 | Non-organizer/locked events cannot be reliably updated | 4 | 3 | 12 | Organizer/editable-event vertical slice; permission preflight; private page still generated; mark publication partial; no hidden fallback event; document attendee-copy edits may be overwritten. |
 | 15 | Sensitive data retained in logs/evidence | 2 | 5 | 10 | Allowlist logs, bounded excerpts, TTL/deletion, no raw prompts/responses, redaction tests, synthetic proof. |
-| 16 | Gmail/Drive deep links fail with multi-account sessions | 3 | 2 | 6 | Store provider identity/date/title, use best-effort authuser/thread/file links, test synthetic multi-account; citation remains readable without click. |
+| 16 | Source deep links fail across Google or collaboration workspaces | 3 | 2 | 6 | Store provider identity/date/title, construct links only in trusted adapters, test synthetic multi-account/workspace behavior, and keep citation metadata useful when a provider link cannot open. |
 | 17 | Model/ADK SDK changes during hackathon | 2 | 4 | 8 | Lock dependencies and model ID; adapter boundary; validate current stable model; no upgrades after RC except security-critical fixes. |
 
 Risk review cadence: at the end of each milestone, update likelihood/impact, record scope cuts, and confirm the next milestone’s external prerequisites.
@@ -1877,8 +1892,8 @@ Risk review cadence: at the end of each milestone, update likelihood/impact, rec
 | D-07 | Firestore structured briefing + authenticated FastAPI page for full details. | Google Docs; Notion; Calendar-only content. | Strong authorization/state/citation/versioning and GCP alignment; keeps sensitive evidence off the shared Calendar field. |
 | D-08 | Insert one short disclosure-safe managed block into the original event description. | Private companion event; private extended property; Calendar add-on only. | Explicit user decision on 2026-08-15; simplest direct Calendar UX with no extra event. Accepted costs: summary/calendar may be shared, broader write scope, and edit-permission limitations. |
 | D-09 | Calendar add-on is should-have. | Core MVP or omit forever. | Better UX later, but second runtime/install flow is not worth critical-path risk. |
-| D-10 | Notion optional publisher/source after RC. | Core datastore/page. | Avoid external dependency, auth, and workspace permission scope creep. |
-| D-11 | Gmail/Drive scopes requested incrementally in Testing. | Ask all upfront; metadata/picker-only; public verification now. | Autonomous search needs restricted read; incremental consent minimizes surprise; verification cannot fit hackathon. |
+| D-10 | Notion remains an optional publisher; for retrieval it is only the Phase 4 fallback when Slack access is blocked, limited to linked/shared pages. | Core datastore/page; broad workspace search; building Slack and Notion together. | Avoid external dependency and permission scope creep while preserving one realistic collaboration-source path. |
+| D-11 | Gmail, Drive, and the selected collaboration source are requested incrementally in Testing. | Ask all upfront; metadata/picker-only; public verification now. | Autonomous retrieval needs restricted/read access; incremental consent minimizes surprise; verification cannot fit hackathon. |
 | D-12 | Store minimized evidence excerpts, not full source bodies. | Full index/cache; no evidence persistence. | Allows citation display/version audit while reducing restricted data and deletion burden. |
 | D-13 | Deterministic base ranking + bounded Gemini semantic score. | Embeddings/vector database; LLM-only retrieval. | No ACL/index pipeline, predictable budgets, enough candidate volume, explainable behavior. |
 | D-14 | Model never publishes or owns state transitions. | Give agent Calendar/Firestore write tools. | Prevents duplicate writes, leakage, and prompt-injected actions; preserves agentic semantic value. |
@@ -1893,6 +1908,8 @@ Risk review cadence: at the end of each milestone, update likelihood/impact, rec
 | D-23 | Apply deterministic skip rules before retrieval, but never treat absent attendees or Calendar text as proof of absent context; `#nobrief` always skips. | Model classifier; skip no-attendee/ambiguous items; brief every system event. | Keeps authority predictable while allowing connected sources to establish usefulness. |
 | D-24 | Cancelled and declined events receive private status-aware briefs; their Calendar block publication is always suppressed. | Skip them; publish status summaries; retain stale pre-status briefs. | Preserves potentially useful reasons without leaking or writing stale text. |
 | D-25 | Emit `No context found` only after every enabled source completed successfully with no useful evidence. | Use the label when sources are disconnected, unauthorized, timed out, or failed. | Distinguishes real absence from missing coverage and avoids misleading users. |
+| D-26 | Add a provider-neutral connector registry and exactly one Phase 4 collaboration source: Slack preferred, linked/shared Notion fallback. | Gmail/Drive only; build several connectors; Microsoft Teams first. | Broadens useful context without turning the hackathon into an integration platform or duplicating auth and test work. |
+| D-27 | Use the fixed deterministic classification order and treat attendee absence as secondary context only. | Classify every no-attendee item as personal; model-based eligibility; skip ambiguous events. | Correctly separates strong routines from work events such as Baseframe meeting while keeping ambiguous events eligible for evidence search. |
 
 ---
 
@@ -1903,7 +1920,7 @@ Risk review cadence: at the end of each milestone, update likelihood/impact, rec
 No product decision is currently blocking. The following external access dependencies block only the named live milestones, not local mock development:
 
 1. A Google Cloud project with billing and permission to enable APIs and create service identities/resources (Gemini smoke in Milestone 2 and deployment in Milestone 6).
-2. A dedicated Google OAuth test account or Workspace containing only synthetic Calendar/Gmail/Drive data (Milestones 3–5).
+2. A dedicated Google OAuth test account or Workspace containing only synthetic Calendar/Gmail/Drive data, plus either a synthetic Slack workspace/app installation or a synthetic Notion workspace shared with the fallback integration (Milestones 3–5).
 3. An OAuth web client with authorized redirect URIs and external secret storage (Milestone 3).
 4. Entrant eligibility/Devpost registration and whether submission is individual/team/startup. This does not change the product build, but it blocks final submission/prize category selection.
 
@@ -1914,8 +1931,9 @@ If access is delayed, mock mode remains fully runnable and work continues on eve
 - Exact GCP region for Cloud Run/Firestore/Tasks after checking project/data-residency preference; default `asia-south1` for app services and Vertex `global`.
 - Whether minimal Terraform covers all resources or deployment docs use a few explicit gcloud commands.
 - Exact disclosure-safe summary wording and maximum length after a synthetic UX/disclosure pass; default is one summary line, up to two focus/preparation lines, private-page link, and update time.
-- Exact conservative threshold for meeting eligibility after fixture testing; ambiguity must skip.
+- Exact keyword/structure thresholds for strong routine and strong meeting/work signals after fixture testing; ambiguity must brief conservatively.
 - Final Gmail deep-link format after multi-account testing.
+- Phase 4 Slack go/no-go after validating background read-only search in the synthetic workspace; switch once to linked/shared Notion if unavailable.
 - Whether PDF text extraction fits after core Google Docs export.
 - Exact retry numbers after measured latency, within the policy bounds in Section 7/11.
 - Whether to build the Calendar add-on only if the release candidate is already stable.
@@ -1926,10 +1944,10 @@ If access is delayed, mock mode remains fully runnable and work continues on eve
 - Public OAuth verification, CASA/security assessment, Marketplace publication, and production terms/privacy operations.
 - Personal-event briefings, their separate classification/schema/timing rules, and personal-deadline scheduling.
 - Team workspaces, shared briefings, admin policies, domain-wide delegation.
-- Notion publication/source as a supported integration.
+- Notion publication, broad Notion workspace search, and a second collaboration connector.
 - Push watches for all providers and near-real-time scaling.
 - Vector indexing/embeddings, long-term organizational memory, multi-agent fleet.
-- Post-meeting notes/actions, live assistant, Slack/Asana/Jira integrations.
+- Post-meeting notes/actions, live assistant, Microsoft Teams, Google Chat, Asana, Jira, and GitHub integrations.
 - Travel-specific lead times, itinerary intelligence, and a general scheduling engine.
 - Mobile/extension clients, paid plans, analytics, internationalization.
 
@@ -1940,15 +1958,15 @@ If access is delayed, mock mode remains fully runnable and work continues on eve
 1. Finish the project foundation, configuration, mock-mode boundary, basic documentation, and starter test commands.
 2. Build and validate the complete synthetic meeting flow: detection, retrieval, ranking, Gemini synthesis, citations, private page, mock Calendar description update, refresh, and failure handling.
 3. Add Google sign-in and replace the synthetic Calendar reader with the real Calendar API while keeping Calendar access read-only.
-4. Add real Gmail and Drive retrieval, cross-source ranking, citation links, minimization, and honest partial-source behavior.
+4. Add the connector registry, real Gmail and Drive retrieval, Meet transcript documents, exactly one collaboration source, cross-source ranking, citation links, minimization, and honest partial-source behavior.
 5. Add durable job state, five-minute autonomous reconciliation, retries, freshness checks, and guarded updates to the original Calendar event description.
 6. Deploy the same application to Google Cloud, pass the full release gate, then finish verified architecture, README, demo, and submission artifacts.
 
 ## Concise MVP summary
 
-Context Smuggler is a single-user, autonomous Taskmaster workflow for eligible Google Calendar meetings. A five-minute reconciler skips noise before any retrieval or model call and schedules meeting preparation at bounded times. Cloud Tasks runs eligible jobs; Calendar, Gmail, and Drive evidence is normalized and ranked; one ADK agent on Gemini 3.5 Flash produces a typed meeting briefing; deterministic validators enforce citations and freshness; and Firestore stores the owner-private versioned result. For an editable event, deterministic code inserts one disclosure-safe summary block and authenticated link while preserving all other text and fields. It degrades honestly when sources or write permission fail and remains fully runnable with synthetic data and mock providers. Personal-event briefing is a stretch feature after the meeting MVP is stable.
+Context Smuggler is a single-user, autonomous Taskmaster workflow for eligible Google Calendar meetings. A five-minute reconciler skips noise before any retrieval or model call and schedules meeting preparation at bounded times. Cloud Tasks runs eligible jobs; Calendar, Gmail, Drive, Meet-transcript, and one approved collaboration-source evidence is normalized and ranked; one ADK agent on Gemini 3.5 Flash produces a typed meeting briefing; deterministic validators enforce citations and freshness; and Firestore stores the owner-private versioned result. For an editable event, deterministic code inserts one disclosure-safe summary block and authenticated link while preserving all other text and fields. It degrades honestly when sources or write permission fail and remains fully runnable with synthetic data and mock providers. Personal-event briefing is a stretch feature after the meeting MVP is stable.
 
-## Source notes for key Google claims
+## Source notes for key API claims
 
 - Calendar incremental sync requires persisted sync tokens; `410` requires a full resync: [Calendar synchronization](https://developers.google.com/workspace/calendar/api/guides/sync).
 - Calendar push channels expire, are not automatically renewed, and notifications do not include changed resource bodies: [Calendar push notifications](https://developers.google.com/workspace/calendar/api/guides/push).
@@ -1957,6 +1975,9 @@ Context Smuggler is a single-user, autonomous Taskmaster workflow for eligible G
 - `events.patch` can update only specified fields and supports `sendUpdates=none`; that notification setting does not make a shared description private: [Events patch](https://developers.google.com/workspace/calendar/api/v3/reference/events/patch).
 - Gmail search uses the `q` syntax and needs more than metadata-only access: [Gmail search/filter](https://developers.google.com/workspace/gmail/api/guides/filtering), [Gmail scopes](https://developers.google.com/workspace/gmail/api/auth/scopes).
 - Drive full-text search and restricted scope classifications: [Drive search](https://developers.google.com/workspace/drive/api/guides/search-files), [Drive scopes](https://developers.google.com/workspace/drive/api/guides/api-specific-auth).
+- Meet transcript documents can be discovered as post-meeting artifacts: [Meet artifacts](https://developers.google.com/workspace/meet/api/guides/artifacts).
+- Slack search availability depends on the selected API and app installation: [message search](https://docs.slack.dev/reference/methods/search.messages/), [Real-time Search](https://docs.slack.dev/apis/web-api/real-time-search-api/).
+- Notion search is restricted to content shared with the integration and has indexing limitations: [Notion overview](https://developers.notion.com/guides/get-started/overview), [search limitations](https://developers.notion.com/reference/search-optimizations-and-limitations).
 - OAuth credentials/tokens must be stored securely, encrypted at rest, revocable, and least privilege: [OAuth best practices](https://developers.google.com/identity/protocols/oauth2/resources/best-practices).
 - Cloud Tasks supports authenticated HTTP targets and configurable retries/rate limits: [HTTP tasks](https://docs.cloud.google.com/tasks/docs/creating-http-target-tasks), [queue configuration](https://docs.cloud.google.com/tasks/docs/configuring-queues).
 - Gemini 3.5 Flash is stable/GA, supports structured output and function calling, and is available through Google’s current model surfaces: [Gemini model](https://ai.google.dev/gemini-api/docs/models/gemini-3.5-flash), [Vertex/Agent Platform model](https://docs.cloud.google.com/gemini-enterprise-agent-platform/models/gemini/3-5-flash).

@@ -63,11 +63,10 @@
           <span class="badge badge-partial">Cancelled · briefing available</span>
           {% elif view.eligibility.reason.value == "declined" %}
           <span class="badge badge-partial">Declined · briefing available</span>
-          {% elif not view.event.attendees %}
-          <span class="badge badge-ready">Solo or personal event</span>
           {% else %}
           <span class="badge badge-ready">Eligible meeting</span>
           {% endif %}
+          {% if not view.event.attendees %}<span class="citation">No attendees listed</span>{% endif %}
           {% if view.event.recurring_event_id %}<span class="citation">Recurring instance</span>{% endif %}
         </div>
         <h2>{{ view.event.title or "Private or untitled event" }}</h2>
