@@ -58,7 +58,8 @@ CADENCE_PREFIX_PATTERN = re.compile(
 
 ROUTINE_ACTIVITY_PATTERN = re.compile(
     r"\b(?:breakfast|coffee|commute|dinner|exercise|gym|journal(?:ing)?|lunch|"
-    r"meditation|reading|routine|school\s+run|sesh|session|walk|workout)\b",
+    r"meditation|personal\s+(?:sesh|session)|reading|routine|school\s+run|"
+    r"goon\s+sesh|walk|workout)\b",
     flags=re.IGNORECASE,
 )
 

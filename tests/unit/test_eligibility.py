@@ -86,6 +86,29 @@ def test_user_authored_meeting_signal_survives_managed_block_stripping() -> None
     assert classify_event(candidate).reason is EligibilityReason.ELIGIBLE_MEETING
 
 
+@pytest.mark.parametrize(
+    "title",
+    ["Weekly coaching session", "Monthly customer session", "Daily team sesh"],
+)
+def test_generic_cadence_prefixed_sessions_brief_conservatively(title: str) -> None:
+    candidate = replace(event(), title=title, description="", attendees=(), attachments=())
+
+    decision = classify_event(candidate)
+
+    assert decision.eligible
+    assert decision.reason is EligibilityReason.ELIGIBLE_MEETING
+
+
+@pytest.mark.parametrize("title", ["Daily goon sesh", "Weekly personal session"])
+def test_explicit_personal_sessions_are_routine_skips(title: str) -> None:
+    candidate = replace(event(), title=title, description="", attendees=(), attachments=())
+
+    decision = classify_event(candidate)
+
+    assert not decision.eligible
+    assert decision.reason is EligibilityReason.ROUTINE_EVENT
+
+
 def test_attendee_less_event_with_meeting_language_is_eligible() -> None:
     candidate = replace(
         event(),
