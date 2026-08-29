@@ -11,7 +11,7 @@
         <span class="confidence {{ claim.confidence.value }}">{{ claim.confidence.value }} confidence</span>
         {% for evidence_id in claim.evidence_ids %}
         {% set citation = citation_lookup[evidence_id] %}
-        <a class="citation" href="{{ citation.source_url }}" target="_blank" rel="noopener noreferrer">{{ citation.source.value|title }} · {{ citation.title }}</a>
+        <a class="citation" href="{{ citation.source_url }}" target="_blank" rel="noopener noreferrer">{{ citation.provider|title }} · {{ citation.title }}</a>
         {% endfor %}
       </div>
     </li>

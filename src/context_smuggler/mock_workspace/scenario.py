@@ -14,6 +14,7 @@ from context_smuggler.domain.calendar_block import (
     MalformedManagedBlock,
     strip_managed_block,
 )
+from context_smuggler.domain.connectors import SourceProvider, SourceUnavailable
 from context_smuggler.domain.models import (
     Attendee,
     CalendarEvent,
@@ -22,12 +23,6 @@ from context_smuggler.domain.models import (
     EvidenceSource,
     ResponseStatus,
 )
-
-
-class SourceUnavailable(RuntimeError):
-    def __init__(self, source: EvidenceSource) -> None:
-        super().__init__(f"Synthetic {source.value} source is unavailable")
-        self.source = source
 
 
 def parse_datetime(value: str) -> datetime:
@@ -49,6 +44,8 @@ class SyntheticWorkspace:
         calendar_evidence: tuple[EvidenceRecord, ...],
         gmail_evidence: tuple[EvidenceRecord, ...],
         drive_evidence: tuple[EvidenceRecord, ...],
+        collaboration_provider: SourceProvider,
+        collaboration_evidence: tuple[EvidenceRecord, ...],
     ) -> None:
         self.scenario_id = scenario_id
         self.now = now
@@ -56,6 +53,8 @@ class SyntheticWorkspace:
         self._calendar_evidence = list(calendar_evidence)
         self._gmail_evidence = list(gmail_evidence)
         self._drive_evidence = list(drive_evidence)
+        self.collaboration_provider = collaboration_provider
+        self._collaboration_evidence = list(collaboration_evidence)
         self._failed_sources: set[EvidenceSource] = set()
 
     @classmethod
@@ -112,6 +111,19 @@ class SyntheticWorkspace:
             _evidence_from_item(item, EvidenceSource.DRIVE)
             for item in cast(list[dict[str, Any]], raw["drive"])
         )
+        collaboration_raw = cast(dict[str, Any], raw["collaboration"])
+        collaboration_provider = SourceProvider(str(collaboration_raw["provider"]))
+        if not collaboration_provider.is_collaboration:
+            raise ValueError("Synthetic collaboration provider must be Slack or Notion")
+        collaboration_items = cast(list[dict[str, Any]], collaboration_raw["items"])
+        if any(
+            str(item.get("provider")) != collaboration_provider.value
+            for item in collaboration_items
+        ):
+            raise ValueError("Synthetic collaboration items must match their provider")
+        collaboration_evidence = tuple(
+            _evidence_from_item(item, EvidenceSource.COLLABORATION) for item in collaboration_items
+        )
         return cls(
             scenario_id=str(raw["scenario_id"]),
             now=parse_datetime(str(cast(dict[str, Any], raw["clock"])["now"])),
@@ -119,7 +131,33 @@ class SyntheticWorkspace:
             calendar_evidence=calendar_evidence,
             gmail_evidence=gmail_evidence,
             drive_evidence=drive_evidence,
+            collaboration_provider=collaboration_provider,
+            collaboration_evidence=collaboration_evidence,
         )
+
+    async def search_source(
+        self,
+        *,
+        source: EvidenceSource,
+        provider: SourceProvider,
+        query: str,
+        limit: int,
+    ) -> tuple[EvidenceRecord, ...]:
+        expected_provider = {
+            EvidenceSource.CALENDAR: SourceProvider.CALENDAR,
+            EvidenceSource.GMAIL: SourceProvider.GMAIL,
+            EvidenceSource.DRIVE: SourceProvider.DRIVE,
+            EvidenceSource.COLLABORATION: self.collaboration_provider,
+        }[source]
+        if provider is not expected_provider:
+            raise ValueError(f"Connector provider {provider.value} does not own {source.value}")
+        searches = {
+            EvidenceSource.CALENDAR: self.search_calendar,
+            EvidenceSource.GMAIL: self.search_gmail,
+            EvidenceSource.DRIVE: self.search_drive,
+            EvidenceSource.COLLABORATION: self.search_collaboration,
+        }
+        return await searches[source](query=query, limit=limit)
 
     async def list_events(
         self, *, starts_after: datetime, starts_before: datetime
@@ -166,6 +204,12 @@ class SyntheticWorkspace:
         del query
         return self._source_result(EvidenceSource.DRIVE, self._drive_evidence, limit)
 
+    async def search_collaboration(self, *, query: str, limit: int) -> tuple[EvidenceRecord, ...]:
+        del query
+        return self._source_result(
+            EvidenceSource.COLLABORATION, self._collaboration_evidence, limit
+        )
+
     def _source_result(
         self,
         source: EvidenceSource,
@@ -173,7 +217,13 @@ class SyntheticWorkspace:
         limit: int,
     ) -> tuple[EvidenceRecord, ...]:
         if source in self._failed_sources:
-            raise SourceUnavailable(source)
+            provider = {
+                EvidenceSource.CALENDAR: SourceProvider.CALENDAR,
+                EvidenceSource.GMAIL: SourceProvider.GMAIL,
+                EvidenceSource.DRIVE: SourceProvider.DRIVE,
+                EvidenceSource.COLLABORATION: self.collaboration_provider,
+            }[source]
+            raise SourceUnavailable(source, provider)
         return tuple(evidence[:limit])
 
     def set_source_failure(self, source: EvidenceSource, failed: bool) -> None:
@@ -231,7 +281,15 @@ def _evidence_from_item(item: dict[str, Any], source: EvidenceSource) -> Evidenc
     metadata = {
         key: str(value)
         for key, value in item.items()
-        if key in {"thread_id", "file_id", "superseded_by"}
+        if key
+        in {
+            "thread_id",
+            "file_id",
+            "superseded_by",
+            "provider",
+            "channel_id",
+            "message_ts",
+        }
     }
     return EvidenceRecord(
         evidence_id=str(item["evidence_id"]),

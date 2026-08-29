@@ -31,6 +31,7 @@ class EvidenceSource(StrEnum):
     CALENDAR = "calendar"
     GMAIL = "gmail"
     DRIVE = "drive"
+    COLLABORATION = "collaboration"
 
 
 class Confidence(StrEnum):

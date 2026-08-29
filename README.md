@@ -10,6 +10,8 @@ Milestones 1 and 2 are complete. The project now has a polished, fully local syn
 
 Milestone 3 follow-up work is complete on the `phase-3-followup` branch. Secure Google OAuth, owner sessions, encrypted refresh tokens, read-only Calendar discovery/history, tenant-isolated links, manual refresh, and generated private pages work with the synthetic Google test account. Deterministic classification now treats attendee count as only secondary context: strong routines skip, strong meeting/work signals brief, and ambiguous events brief conservatively. Cancelled and declined events remain private status-aware briefings and are never published back to Calendar. `No context found` remains reserved for a successful search of every enabled source; disconnected or failed sources produce an explicit partial-coverage warning.
 
+Milestone 4 is in progress on the `phase-4` branch. The first slice adds a provider-neutral connector registry and synthetic Slack evidence with permission-safe source metadata, citations, partial-source handling, and an enforced one-collaboration-connector limit.
+
 See [ROADMAP.md](ROADMAP.md) for progress and [docs/PHASE_1_ROADMAP.md](docs/PHASE_1_ROADMAP.md) for the complete product and architecture plan.
 
 ## Local setup

@@ -11,6 +11,7 @@ def build_meeting_prompt(event: CalendarEvent, retrieval: RetrievalResult) -> st
         {
             "evidence_id": item.evidence_id,
             "source": item.source.value,
+            "provider": item.metadata.get("provider", item.source.value),
             "title": item.title,
             "occurred_at": item.occurred_at.isoformat(),
             "excerpt": item.excerpt,

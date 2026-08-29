@@ -16,6 +16,7 @@ class MockProviderSet:
     calendar_provider: str = "synthetic-calendar"
     gmail_provider: str = "synthetic-gmail"
     drive_provider: str = "synthetic-drive"
+    collaboration_provider: str = "synthetic-slack"
 
 
 def build_mock_providers(settings: Settings) -> MockProviderSet:

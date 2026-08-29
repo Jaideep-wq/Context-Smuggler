@@ -14,8 +14,8 @@ from context_smuggler.domain.calendar_block import (
     MalformedManagedBlock,
     strip_managed_block,
 )
+from context_smuggler.domain.connectors import ConnectorRegistry, SourceUnavailable
 from context_smuggler.domain.models import CalendarEvent, EvidenceRecord, EvidenceSource
-from context_smuggler.mock_workspace.scenario import SourceUnavailable, SyntheticWorkspace
 
 TAG_PATTERN = re.compile(r"<[^>]+>")
 CONTROL_PATTERN = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
@@ -60,24 +60,21 @@ def build_query_signals(event: CalendarEvent) -> QuerySignals:
 
 
 class Retriever:
-    def __init__(self, workspace: SyntheticWorkspace, *, per_source_limit: int = 20) -> None:
-        self.workspace = workspace
+    def __init__(self, connectors: ConnectorRegistry, *, per_source_limit: int = 20) -> None:
+        self.connectors = connectors
         self.per_source_limit = per_source_limit
 
     async def retrieve(self, event: CalendarEvent) -> RetrievalResult:
         signals = build_query_signals(event)
         candidates: list[EvidenceRecord] = []
         missing: list[EvidenceSource] = []
-        calls = (
-            (EvidenceSource.CALENDAR, self.workspace.search_calendar),
-            (EvidenceSource.GMAIL, self.workspace.search_gmail),
-            (EvidenceSource.DRIVE, self.workspace.search_drive),
-        )
-        for source, search in calls:
+        for connector in self.connectors:
             try:
-                candidates.extend(await search(query=signals.query, limit=self.per_source_limit))
+                candidates.extend(
+                    await connector.search(query=signals.query, limit=self.per_source_limit)
+                )
             except SourceUnavailable:
-                missing.append(source)
+                missing.append(connector.source)
 
         normalized = tuple(_normalize(record) for record in candidates)
         deduplicated = _deduplicate(normalized)
@@ -89,7 +86,8 @@ class Retriever:
             )[:15]
         )
         counts = {
-            source: sum(record.source is source for record in ranked) for source in EvidenceSource
+            source: sum(record.source is source for record in ranked)
+            for source in self.connectors.sources
         }
         diagnostics = RetrievalDiagnostics(
             candidate_count=len(candidates),

@@ -7,6 +7,7 @@ from datetime import datetime, timedelta
 
 from context_smuggler.agent.synthesis import Synthesizer
 from context_smuggler.domain.calendar_block import MalformedManagedBlock
+from context_smuggler.domain.connectors import ConnectorRegistry
 from context_smuggler.domain.eligibility import classify_event
 from context_smuggler.domain.models import CalendarEvent
 from context_smuggler.domain.records import (
@@ -50,6 +51,7 @@ class BriefingWorkflow:
         briefing_lead_minutes: int,
         lookahead_hours: int,
         workspace: SyntheticWorkspace,
+        connectors: ConnectorRegistry,
         clock: FakeClock,
         queue: FakeTaskQueue,
         repository: InMemoryRepository,
@@ -64,7 +66,7 @@ class BriefingWorkflow:
         self.queue = queue
         self.repository = repository
         self.synthesizer = synthesizer
-        self.retriever = Retriever(workspace)
+        self.retriever = Retriever(connectors)
         self.publisher = ManagedBlockPublisher(workspace)
 
     async def reconcile(self) -> tuple[BriefingJob, ...]:

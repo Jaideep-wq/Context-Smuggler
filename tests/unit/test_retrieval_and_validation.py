@@ -7,6 +7,7 @@ from context_smuggler.agent.synthesis import FakeSynthesizer
 from context_smuggler.composition import build_providers
 from context_smuggler.config import Settings
 from context_smuggler.domain.models import Confidence, EvidenceSource
+from context_smuggler.mock_workspace.connectors import build_synthetic_connector_registry
 from context_smuggler.mock_workspace.scenario import SyntheticWorkspace
 from context_smuggler.services.retrieval import RetrievalResult, Retriever
 from context_smuggler.services.validation import (
@@ -19,7 +20,9 @@ async def retrieval_fixture() -> tuple[SyntheticWorkspace, RetrievalResult, Meet
     workspace = SyntheticWorkspace.load(
         build_providers(Settings.model_validate({"MOCK_MODE": True})).manifest_path
     )
-    result = await Retriever(workspace).retrieve(workspace.event)
+    result = await Retriever(build_synthetic_connector_registry(workspace)).retrieve(
+        workspace.event
+    )
     output = await FakeSynthesizer().synthesize(
         event=workspace.event,
         retrieval=result,
@@ -43,10 +46,25 @@ def test_partial_source_failure_is_visible_and_excluded() -> None:
         build_providers(Settings.model_validate({"MOCK_MODE": True})).manifest_path
     )
     workspace.set_source_failure(EvidenceSource.GMAIL, True)
-    result = asyncio.run(Retriever(workspace).retrieve(workspace.event))
+    result = asyncio.run(
+        Retriever(build_synthetic_connector_registry(workspace)).retrieve(workspace.event)
+    )
 
     assert result.missing_sources == (EvidenceSource.GMAIL,)
     assert all(item.source is not EvidenceSource.GMAIL for item in result.evidence)
+
+
+def test_collaboration_source_failure_is_visible_and_excluded() -> None:
+    workspace = SyntheticWorkspace.load(
+        build_providers(Settings.model_validate({"MOCK_MODE": True})).manifest_path
+    )
+    workspace.set_source_failure(EvidenceSource.COLLABORATION, True)
+    result = asyncio.run(
+        Retriever(build_synthetic_connector_registry(workspace)).retrieve(workspace.event)
+    )
+
+    assert result.missing_sources == (EvidenceSource.COLLABORATION,)
+    assert all(item.source is not EvidenceSource.COLLABORATION for item in result.evidence)
 
 
 def test_unknown_citation_and_arbitrary_url_are_rejected() -> None:

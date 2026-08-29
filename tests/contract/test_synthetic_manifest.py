@@ -29,9 +29,18 @@ def test_expected_evidence_ids_exist_in_fixture_sources() -> None:
         for source_name in ("calendar_history", "gmail", "drive")
         for item in manifest[source_name]
     }
+    actual_ids.update(item["evidence_id"] for item in manifest["collaboration"]["items"])
 
     assert set(manifest["expected"]["required_evidence_ids"]) <= actual_ids
     assert set(manifest["expected"]["excluded_evidence_ids"]) <= actual_ids
+
+
+def test_manifest_selects_exactly_one_synthetic_collaboration_provider() -> None:
+    collaboration = load_manifest()["collaboration"]
+
+    assert collaboration["provider"] == "slack"
+    assert collaboration["items"]
+    assert all(item["provider"] == "slack" for item in collaboration["items"])
 
 
 def test_calendar_update_contract_preserves_user_event() -> None:

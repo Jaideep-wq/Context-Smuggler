@@ -11,6 +11,7 @@ from context_smuggler.domain.models import EvidenceRecord, EvidenceSource
 from context_smuggler.domain.records import Citation
 
 ALLOWED_SOURCE_HOSTS = {"calendar.google.com", "drive.google.com", "mail.google.com"}
+ALLOWED_SOURCE_SUFFIXES = (".slack.com",)
 URL_IN_TEXT = re.compile(r"https?://", flags=re.IGNORECASE)
 EMAIL_IN_TEXT = re.compile(r"\b[^\s@]+@[^\s@]+\.[^\s@]+\b")
 TOKEN_PATTERN = re.compile(r"[a-z0-9]+")
@@ -319,6 +320,15 @@ def _copies_long_evidence_phrase(
     return False
 
 
+def _is_allowed_source_url(url: str) -> bool:
+    parsed = urlparse(url)
+    hostname = parsed.hostname or ""
+    return parsed.scheme == "https" and (
+        hostname in ALLOWED_SOURCE_HOSTS
+        or any(hostname.endswith(suffix) for suffix in ALLOWED_SOURCE_SUFFIXES)
+    )
+
+
 def _resolve_citations(
     output: MeetingBriefOutput,
     evidence_by_id: dict[str, EvidenceRecord],
@@ -335,13 +345,13 @@ def _resolve_citations(
     citations: list[Citation] = []
     for evidence_id in referenced_ids:
         item = evidence_by_id[evidence_id]
-        parsed = urlparse(item.source_url)
-        if parsed.scheme != "https" or parsed.hostname not in ALLOWED_SOURCE_HOSTS:
+        if not _is_allowed_source_url(item.source_url):
             raise BriefingValidationError(f"Untrusted source URL for {evidence_id}")
         citations.append(
             Citation(
                 evidence_id=item.evidence_id,
                 source=item.source,
+                provider=item.metadata.get("provider", item.source.value),
                 title=item.title,
                 source_url=item.source_url,
                 occurred_at=item.occurred_at,

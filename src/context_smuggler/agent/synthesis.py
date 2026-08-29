@@ -136,6 +136,7 @@ class FakeSynthesizer:
         rollout = evidence.get("gmail_rollout_decision")
         budget = evidence.get("gmail_budget_question")
         launch_brief = evidence.get("drive_launch_brief_v3")
+        collaboration_update = evidence.get("slack_support_handoff")
 
         history_claims = (
             (_claim("The previous review left the budget decision unresolved.", history),)
@@ -150,10 +151,20 @@ class FakeSynthesizer:
         question_claims = (
             (_claim("Has the additional support budget been approved?", budget),) if budget else ()
         )
-        material_claims = (
-            (_claim("Apollo Launch Brief v3 is the current launch plan.", launch_brief),)
-            if launch_brief
-            else ()
+        material_claims = tuple(
+            claim
+            for claim in (
+                _claim("Apollo Launch Brief v3 is the current launch plan.", launch_brief)
+                if launch_brief
+                else None,
+                _claim(
+                    "Slack confirms Leo owns the launch-day support handoff.",
+                    collaboration_update,
+                )
+                if collaboration_update
+                else None,
+            )
+            if claim is not None
         )
         commitments = (
             (

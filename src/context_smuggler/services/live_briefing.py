@@ -49,6 +49,7 @@ def build_calendar_retrieval(
     unavailable_sources: tuple[EvidenceSource, ...] = (
         EvidenceSource.GMAIL,
         EvidenceSource.DRIVE,
+        EvidenceSource.COLLABORATION,
     ),
 ) -> CalendarRetrieval:
     """Build trusted evidence and distinguish absent context from unavailable sources."""

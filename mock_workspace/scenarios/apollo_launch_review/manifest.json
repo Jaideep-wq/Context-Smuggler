@@ -70,19 +70,36 @@
       "source_url": "https://drive.google.com/open?id=synthetic-apollo-v2"
     }
   ],
+  "collaboration": {
+    "provider": "slack",
+    "items": [
+      {
+        "evidence_id": "slack_support_handoff",
+        "provider": "slack",
+        "channel_id": "C_SYNTHETIC_APOLLO",
+        "message_ts": "2026-08-18T17:20:00Z",
+        "title": "#apollo-launch support handoff",
+        "occurred_at": "2026-08-18T17:20:00Z",
+        "summary": "Maya confirmed that Leo owns the launch-day support handoff and will report readiness before the review.",
+        "source_url": "https://synthetic-workspace.slack.com/archives/C_SYNTHETIC_APOLLO/p1787073600000000"
+      }
+    ]
+  },
   "expected": {
     "briefing_type": "MEETING_BRIEF",
     "required_evidence_ids": [
       "cal_previous_review",
       "gmail_rollout_decision",
       "gmail_budget_question",
-      "drive_launch_brief_v3"
+      "drive_launch_brief_v3",
+      "slack_support_handoff"
     ],
     "excluded_evidence_ids": ["drive_launch_brief_v2"],
     "required_topics": [
       "phased rollout decision",
       "support budget question",
-      "current launch brief"
+      "current launch brief",
+      "support handoff owner"
     ],
     "calendar_update": {
       "managed_block_count": 1,
