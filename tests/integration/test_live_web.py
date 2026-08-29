@@ -167,7 +167,31 @@ class FakeCalendar(CalendarGateway):
             end_at=self.event.end_at + timedelta(hours=3),
             attendees=(),
         )
-        return self.event, declined, cancelled, solo
+        baseframe = replace(
+            self.event,
+            event_id="baseframe-meeting",
+            title="Baseframe meeting",
+            description="",
+            original_start_at=None,
+            start_at=self.event.start_at + timedelta(hours=4),
+            end_at=self.event.end_at + timedelta(hours=4),
+            attendees=(),
+            attachments=(),
+            recurring_event_id=None,
+        )
+        routine = replace(
+            self.event,
+            event_id="daily-personal-routine",
+            title="Daily goon sesh",
+            description="",
+            original_start_at=self.event.start_at + timedelta(hours=5),
+            start_at=self.event.start_at + timedelta(hours=5),
+            end_at=self.event.end_at + timedelta(hours=5),
+            attendees=(),
+            attachments=(),
+            recurring_event_id="daily-personal-routine-series",
+        )
+        return self.event, declined, cancelled, solo, baseframe, routine
 
     async def list_events(
         self,
@@ -354,7 +378,11 @@ def test_live_owner_flow_is_private_read_only_and_disconnects() -> None:
     assert "Apollo Launch Review" in app_page.text
     assert "Declined · briefing available" in app_page.text
     assert "Cancelled · briefing available" in app_page.text
-    assert "Solo or personal event" in app_page.text
+    assert "Baseframe meeting" in app_page.text
+    assert "Daily goon sesh" in app_page.text
+    assert "Skipped · routine event" in app_page.text
+    assert "No attendees listed" in app_page.text
+    assert "Solo or personal event" not in app_page.text
     assert "Owner-private event briefing" in event_page.text
     assert "Why this event matters" in event_page.text
     assert "Some sources are unavailable or not connected" in event_page.text
@@ -412,13 +440,38 @@ def test_solo_cancelled_and_declined_events_open_generated_private_briefings() -
 
     solo_page, cancelled_page, declined_page = asyncio.run(exercise())
 
-    assert "Solo or personal event" in solo_page.text
+    assert "Briefing ready" in solo_page.text
+    assert "No attendees listed" in solo_page.text
     assert "No attendees are listed" in solo_page.text
+    assert "Solo or personal event" not in solo_page.text
     assert "Submit hackathon project" in solo_page.text
     assert "Cancelled event" in cancelled_page.text
     assert "No evidence-backed cancellation reason" in cancelled_page.text
     assert "Declined event" in declined_page.text
     assert "No evidence-backed decline reason" in declined_page.text
+
+
+def test_routine_is_skipped_while_attendee_less_meeting_is_briefed() -> None:
+    async def exercise() -> tuple[Response, Response]:
+        application, _ = build_live_test_app()
+        transport = ASGITransport(app=application)
+        async with AsyncClient(transport=transport, base_url="http://test") as client:
+            callback = await connect(client, code="owner")
+            app_page = await client.get(callback.headers["location"])
+            baseframe_ref = event_ref_for(app_page, "Baseframe meeting")
+            routine_ref = event_ref_for(app_page, "Daily goon sesh")
+            return (
+                await client.get(f"/app/events/{baseframe_ref}"),
+                await client.get(f"/app/events/{routine_ref}"),
+            )
+
+    baseframe_page, routine_page = asyncio.run(exercise())
+
+    assert "Briefing ready" in baseframe_page.text
+    assert "No attendees listed" in baseframe_page.text
+    assert "Solo or personal event" not in baseframe_page.text
+    assert "No briefing generated" in routine_page.text
+    assert "routine event" in routine_page.text
 
 
 def test_oauth_state_is_one_time_and_event_refs_are_tenant_isolated() -> None:

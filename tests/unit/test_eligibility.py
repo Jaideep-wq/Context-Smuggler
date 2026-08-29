@@ -25,6 +25,56 @@ def test_contextual_lunch_and_learn_remains_eligible() -> None:
     assert classify_event(candidate).eligible
 
 
+def test_daily_personal_session_is_a_strong_routine_skip() -> None:
+    candidate = replace(
+        event(),
+        title="Daily goon sesh",
+        description="",
+        attendees=(),
+        attachments=(),
+        recurring_event_id="daily-personal-session",
+    )
+
+    decision = classify_event(candidate)
+
+    assert not decision.eligible
+    assert decision.reason is EligibilityReason.ROUTINE_EVENT
+
+
+def test_attendee_less_event_with_meeting_language_is_eligible() -> None:
+    candidate = replace(
+        event(),
+        title="Baseframe meeting",
+        description="",
+        attendees=(),
+        attachments=(),
+    )
+
+    decision = classify_event(candidate)
+
+    assert decision.eligible
+    assert decision.reason is EligibilityReason.ELIGIBLE_MEETING
+
+
+@pytest.mark.parametrize("title", ["Daily Baseframe meeting", "Daily standup"])
+def test_meeting_language_overrides_cadence(title: str) -> None:
+    candidate = replace(event(), title=title, description="", attendees=(), attachments=())
+
+    assert classify_event(candidate).reason is EligibilityReason.ELIGIBLE_MEETING
+
+
+def test_other_attendee_overrides_routine_wording() -> None:
+    candidate = replace(event(), title="Daily goon sesh", description="", attachments=())
+
+    assert classify_event(candidate).reason is EligibilityReason.ELIGIBLE_MEETING
+
+
+def test_ambiguous_attendee_less_event_briefs_conservatively() -> None:
+    candidate = replace(event(), title="Baseframe", description="", attendees=(), attachments=())
+
+    assert classify_event(candidate).reason is EligibilityReason.ELIGIBLE_MEETING
+
+
 @pytest.mark.parametrize(
     ("candidate", "reason"),
     [
@@ -46,8 +96,26 @@ def test_contextual_lunch_and_learn_remains_eligible() -> None:
             ),
             EligibilityReason.ALL_DAY,
         ),
-        (replace(event(), title="Team lunch"), EligibilityReason.ROUTINE_EVENT),
-        (replace(event(), title="Daily commute"), EligibilityReason.ROUTINE_EVENT),
+        (
+            replace(
+                event(),
+                title="Team lunch",
+                description="",
+                attendees=(),
+                attachments=(),
+            ),
+            EligibilityReason.ROUTINE_EVENT,
+        ),
+        (
+            replace(
+                event(),
+                title="Daily commute",
+                description="",
+                attendees=(),
+                attachments=(),
+            ),
+            EligibilityReason.ROUTINE_EVENT,
+        ),
     ],
 )
 def test_ineligible_events_are_skipped_deterministically(
@@ -91,6 +159,35 @@ def test_attendee_and_context_absence_do_not_skip_retrieval(candidate: CalendarE
 
     assert decision.eligible
     assert decision.calendar_publishable
+
+
+@pytest.mark.parametrize(
+    ("status", "response", "reason"),
+    [
+        (EventStatus.CANCELLED, ResponseStatus.ACCEPTED, EligibilityReason.CANCELLED),
+        (EventStatus.CONFIRMED, ResponseStatus.DECLINED, EligibilityReason.DECLINED),
+    ],
+)
+def test_cancelled_or_declined_status_wins_over_routine_classification(
+    status: EventStatus,
+    response: ResponseStatus,
+    reason: EligibilityReason,
+) -> None:
+    candidate = replace(
+        event(),
+        title="Daily goon sesh",
+        description="",
+        attendees=(),
+        attachments=(),
+        status=status,
+        self_response_status=response,
+    )
+
+    decision = classify_event(candidate)
+
+    assert decision.eligible
+    assert decision.reason is reason
+    assert not decision.calendar_publishable
 
 
 def test_last_minute_meeting_remains_eligible() -> None:

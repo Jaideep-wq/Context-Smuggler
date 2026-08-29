@@ -41,13 +41,11 @@
     {% elif view.eligibility.reason.value == "declined" %}
     <span class="badge badge-partial">Declined event</span>
     <span>Briefing generated; Calendar publication disabled</span>
-    {% elif not view.event.attendees %}
-    <span class="badge badge-ready">Solo or personal event</span>
-    <span>Briefing generated without attendee requirements</span>
     {% else %}
     <span class="badge badge-ready">Briefing ready</span>
     <span>Calendar-backed preparation</span>
     {% endif %}
+    {% if not view.event.attendees %}<span>No attendees listed</span>{% endif %}
   </div>
 </section>
 
@@ -70,7 +68,7 @@
           {% endfor %}
         </ul>
         {% else %}
-        <p class="empty">No attendees are listed. This event was still prepared as a solo or personal event.</p>
+        <p class="empty">No attendees are listed. The event was still prepared because attendee count is not an eligibility requirement.</p>
         {% endif %}
       </section>
       {{ claims("Relevant history", view.briefing.output.history) }}
