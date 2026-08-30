@@ -97,6 +97,8 @@ class FakeOAuth:
         self.revocations: list[str] = []
         self.exchanges: list[tuple[str, str, str]] = []
         self.additional_scopes: tuple[str, ...] = ()
+        self.refresh_calls = 0
+        self.transient_failure_calls: set[int] = set()
 
     def begin(
         self,
@@ -142,6 +144,9 @@ class FakeOAuth:
         )
 
     async def refresh(self, refresh_token: str) -> OAuthTokens:
+        self.refresh_calls += 1
+        if self.refresh_calls in self.transient_failure_calls:
+            raise OAuthError("temporary OAuth failure")
         if self.unavailable:
             raise OAuthError("temporary OAuth failure")
         if self.revoked:
@@ -314,6 +319,24 @@ class StaticEvidenceConnector:
         limit: int,
     ) -> tuple[EvidenceRecord, ...]:
         assert request.terms
+        return (self.record,)[:limit]
+
+
+@dataclass(frozen=True, slots=True)
+class RefreshingEvidenceConnector:
+    access_token: Callable[[], Awaitable[str]]
+    source: EvidenceSource
+    provider: SourceProvider
+    record: EvidenceRecord
+
+    async def search(
+        self,
+        *,
+        request: EvidenceSearchRequest,
+        limit: int,
+    ) -> tuple[EvidenceRecord, ...]:
+        assert request.terms
+        assert await self.access_token()
         return (self.record,)[:limit]
 
 
@@ -808,6 +831,57 @@ def test_connected_gmail_and_drive_evidence_reaches_the_live_briefing_record() -
         {"gmail_live_decision", "drive_live_brief"}
     )
     assert briefing.missing_sources == ()
+
+
+def test_transient_context_token_failure_degrades_only_that_source() -> None:
+    gmail_record = EvidenceRecord(
+        evidence_id="gmail_unreachable",
+        source=EvidenceSource.GMAIL,
+        title="Apollo launch email",
+        excerpt="This record should be unavailable.",
+        occurred_at=NOW - timedelta(days=2),
+        source_url="https://mail.google.com/mail/u/0/#all/unreachable",
+    )
+    drive_record = EvidenceRecord(
+        evidence_id="drive_reachable",
+        source=EvidenceSource.DRIVE,
+        title="Apollo launch brief",
+        excerpt="The support handoff remains open.",
+        occurred_at=NOW - timedelta(days=1),
+        source_url="https://drive.google.com/open?id=reachable",
+    )
+
+    async def exercise() -> tuple[Response, LiveRuntime]:
+        application, oauth = build_live_test_app(
+            gmail_factory=lambda token: RefreshingEvidenceConnector(
+                token,
+                EvidenceSource.GMAIL,
+                SourceProvider.GMAIL,
+                gmail_record,
+            ),
+            drive_factory=lambda token: RefreshingEvidenceConnector(
+                token,
+                EvidenceSource.DRIVE,
+                SourceProvider.DRIVE,
+                drive_record,
+            ),
+        )
+        transport = ASGITransport(app=application)
+        async with AsyncClient(transport=transport, base_url="http://test") as client:
+            callback = await connect(client, code="owner")
+            app_page = await client.get(callback.headers["location"])
+            event_ref = event_ref_for(app_page, "Apollo Launch Review")
+            oauth.transient_failure_calls.add(4)
+            event_page = await client.get(f"/app/events/{event_ref}")
+        return event_page, cast(LiveRuntime, application.state.runtime)
+
+    page, runtime = asyncio.run(exercise())
+    briefing = next(iter(runtime.briefing_repository.briefings_by_id.values()))
+
+    assert page.status_code == 200
+    assert briefing.missing_sources == (EvidenceSource.GMAIL,)
+    assert "drive_reachable" in {item.evidence_id for item in briefing.evidence}
+    assert "gmail_unreachable" not in {item.evidence_id for item in briefing.evidence}
 
 
 def test_live_pages_send_browser_security_headers() -> None:

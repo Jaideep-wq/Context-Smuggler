@@ -503,15 +503,26 @@ class LiveRuntime:
         if connection is None or connection.status is not ConnectionStatus.ACTIVE:
             raise ReauthorizationRequired("Google Calendar is not connected")
         scopes = set(connection.granted_scopes)
-        token = self._access_token(user_id)
         gmail: EvidenceConnector
         drive: EvidenceConnector
         if GMAIL_READ_SCOPE in scopes and self.gmail_factory is not None:
-            gmail = self.gmail_factory(token)
+            gmail = self.gmail_factory(
+                self._context_access_token(
+                    user_id,
+                    EvidenceSource.GMAIL,
+                    SourceProvider.GMAIL,
+                )
+            )
         else:
             gmail = UnavailableEvidenceConnector(EvidenceSource.GMAIL, SourceProvider.GMAIL)
         if DRIVE_READ_SCOPE in scopes and self.drive_factory is not None:
-            drive = self.drive_factory(token)
+            drive = self.drive_factory(
+                self._context_access_token(
+                    user_id,
+                    EvidenceSource.DRIVE,
+                    SourceProvider.DRIVE,
+                )
+            )
         else:
             drive = UnavailableEvidenceConnector(EvidenceSource.DRIVE, SourceProvider.DRIVE)
         connectors: list[EvidenceConnector] = [gmail, drive]
@@ -559,6 +570,28 @@ class LiveRuntime:
                 self.repository.mark_reauthorization_required(user_id, "invalid_grant")
                 raise
             return refreshed.access_token
+
+        return access_token
+
+    def _context_access_token(
+        self,
+        user_id: str,
+        source: EvidenceSource,
+        provider: SourceProvider,
+    ) -> Callable[[], Awaitable[str]]:
+        calendar_token = self._access_token(user_id)
+
+        async def access_token() -> str:
+            try:
+                return await calendar_token()
+            except ReauthorizationRequired:
+                raise
+            except OAuthError as error:
+                raise SourceUnavailable(
+                    source,
+                    provider,
+                    reason=type(error).__name__,
+                ) from error
 
         return access_token
 

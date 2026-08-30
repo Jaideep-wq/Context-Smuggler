@@ -89,7 +89,7 @@ def build_calendar_retrieval(
         result=result,
         searched_sources=searched_sources,
         outcome=outcome,
-        deterministic_uncertainties=_status_uncertainties(event, outcome),
+        deterministic_uncertainties=_status_uncertainties(event, outcome, evidence),
     )
 
 
@@ -119,7 +119,7 @@ def build_connected_retrieval(
         result=result,
         searched_sources=searched_sources,
         outcome=outcome,
-        deterministic_uncertainties=_status_uncertainties(event, outcome),
+        deterministic_uncertainties=_status_uncertainties(event, outcome, result.evidence),
     )
 
 
@@ -251,18 +251,18 @@ def _has_meaningful_context(
 def _status_uncertainties(
     event: CalendarEvent,
     outcome: ContextOutcome,
+    evidence: tuple[EvidenceRecord, ...],
 ) -> tuple[str, ...]:
     notices: list[str] = []
-    description = _user_description(event).casefold()
-    if event.status is EventStatus.CANCELLED and not any(
-        signal in description for signal in REASON_SIGNALS
-    ):
+    evidence_text = " ".join(
+        (_user_description(event), *(f"{item.title} {item.excerpt}" for item in evidence))
+    ).casefold()
+    reason_found = any(signal in evidence_text for signal in REASON_SIGNALS)
+    if event.status is EventStatus.CANCELLED and not reason_found:
         notices.append(
             "No evidence-backed cancellation reason was found in connected Calendar context."
         )
-    if event.self_response_status is ResponseStatus.DECLINED and not any(
-        signal in description for signal in REASON_SIGNALS
-    ):
+    if event.self_response_status is ResponseStatus.DECLINED and not reason_found:
         notices.append("No evidence-backed decline reason was found in connected Calendar context.")
     if outcome is ContextOutcome.NO_CONTEXT:
         notices.append(
