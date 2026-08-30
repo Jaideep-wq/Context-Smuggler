@@ -21,6 +21,7 @@ from context_smuggler.auth.models import (
 )
 from context_smuggler.auth.oauth import (
     CALENDAR_READ_SCOPE,
+    CONTEXT_SCOPES,
     DRIVE_READ_SCOPE,
     GMAIL_READ_SCOPE,
 )
@@ -92,6 +93,7 @@ class FakeOAuth:
         self.revoked = False
         self.unavailable = False
         self.omit_refresh_token = False
+        self.omit_granted_scopes = False
         self.revocations: list[str] = []
         self.exchanges: list[tuple[str, str, str]] = []
         self.additional_scopes: tuple[str, ...] = ()
@@ -130,7 +132,11 @@ class FakeOAuth:
             tokens=OAuthTokens(
                 access_token="initial-access",
                 refresh_token=None if self.omit_refresh_token else f"refresh-{code}",
-                granted_scopes=("openid", CALENDAR_READ_SCOPE, *self.additional_scopes),
+                granted_scopes=(
+                    ()
+                    if self.omit_granted_scopes
+                    else ("openid", CALENDAR_READ_SCOPE, *self.additional_scopes)
+                ),
                 expires_in=3600,
             ),
         )
@@ -473,7 +479,7 @@ def test_live_owner_flow_is_private_read_only_and_disconnects() -> None:
 
     assert root.headers["location"] == "/app"
     assert mock_page.status_code == 404
-    assert "Connect Calendar" in connect_page.text
+    assert "Connect Google Workspace" in connect_page.text
     assert callback.status_code == 303
     assert "Apollo Launch Review" in app_page.text
     assert "Declined · briefing available" in app_page.text
@@ -494,7 +500,7 @@ def test_live_owner_flow_is_private_read_only_and_disconnects() -> None:
     assert "Fresh Calendar description" in refreshed_page.text
     assert copied_link.status_code == 403
     assert disconnect.status_code == 303
-    assert "Connect Calendar" in after_disconnect.text
+    assert "Connect Google Workspace" in after_disconnect.text
     assert revocations.json()["revocations"] == ["refresh-owner"]
 
 
@@ -668,55 +674,54 @@ def test_live_session_cookie_is_http_only_and_same_site() -> None:
     assert "max-age=28800" in cookie
 
 
-def test_gmail_and_drive_are_authorized_incrementally_and_independently() -> None:
-    async def exercise() -> tuple[
-        Response,
-        Response,
-        tuple[str, ...],
-        tuple[str, ...],
-        Response,
-    ]:
+def test_calendar_gmail_and_drive_are_authorized_in_one_workspace_flow() -> None:
+    async def exercise() -> tuple[Response, tuple[str, ...]]:
         application, oauth = build_live_test_app()
         transport = ASGITransport(app=application)
         async with AsyncClient(transport=transport, base_url="http://test") as client:
             callback = await connect(client, code="owner")
-            initial = await client.get(callback.headers["location"])
+            page = await client.get(callback.headers["location"])
+        return page, oauth.additional_scopes
 
-            gmail_start = await client.get(
-                "/auth/google/start?source=gmail",
+    page, requested_scopes = asyncio.run(exercise())
+
+    assert requested_scopes == CONTEXT_SCOPES
+    assert "Gmail connected" in page.text
+    assert "Drive connected" in page.text
+    assert "Reconnect Gmail access" not in page.text
+    assert "Reconnect Drive access" not in page.text
+
+
+def test_callback_scopes_are_preserved_when_token_response_omits_them() -> None:
+    async def exercise() -> Response:
+        application, oauth = build_live_test_app()
+        transport = ASGITransport(app=application)
+        async with AsyncClient(transport=transport, base_url="http://test") as client:
+            oauth.omit_granted_scopes = True
+            started = await client.get("/auth/google/start", follow_redirects=False)
+            state = parse_qs(urlparse(started.headers["location"]).query)["state"][0]
+            callback = await client.get(
+                "/auth/google/callback",
+                params={
+                    "state": state,
+                    "code": "owner",
+                    "scope": " ".join(
+                        (
+                            "openid",
+                            CALENDAR_READ_SCOPE,
+                            GMAIL_READ_SCOPE,
+                            DRIVE_READ_SCOPE,
+                        )
+                    ),
+                },
                 follow_redirects=False,
             )
-            gmail_scopes = oauth.additional_scopes
-            gmail_state = parse_qs(urlparse(gmail_start.headers["location"]).query)["state"][0]
-            gmail_callback = await client.get(
-                f"/auth/google/callback?state={gmail_state}&code=owner",
-                follow_redirects=False,
-            )
-            gmail_page = await client.get(gmail_callback.headers["location"])
+            return await client.get(callback.headers["location"])
 
-            drive_start = await client.get(
-                "/auth/google/start?source=drive",
-                follow_redirects=False,
-            )
-            drive_scopes = oauth.additional_scopes
-            drive_state = parse_qs(urlparse(drive_start.headers["location"]).query)["state"][0]
-            drive_callback = await client.get(
-                f"/auth/google/callback?state={drive_state}&code=owner",
-                follow_redirects=False,
-            )
-            connected_page = await client.get(drive_callback.headers["location"])
-        return initial, gmail_page, gmail_scopes, drive_scopes, connected_page
+    page = asyncio.run(exercise())
 
-    initial, gmail_page, gmail_scopes, drive_scopes, connected_page = asyncio.run(exercise())
-
-    assert "Connect Gmail" in initial.text
-    assert "Connect Drive" in initial.text
-    assert gmail_scopes == (GMAIL_READ_SCOPE,)
-    assert "Gmail connected" in gmail_page.text
-    assert "Connect Drive" in gmail_page.text
-    assert drive_scopes == (DRIVE_READ_SCOPE,)
-    assert "Gmail connected" in connected_page.text
-    assert "Drive connected" in connected_page.text
+    assert "Gmail connected" in page.text
+    assert "Drive connected" in page.text
 
 
 def test_connected_gmail_and_drive_evidence_reaches_the_live_briefing_record() -> None:

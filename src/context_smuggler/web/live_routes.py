@@ -124,6 +124,7 @@ async def google_oauth_callback(
     state_value: Annotated[str | None, Query(alias="state")] = None,
     code: str | None = None,
     error: str | None = None,
+    scope: str | None = None,
 ) -> RedirectResponse:
     runtime = live_runtime(request)
     expected_state = request.session.pop(OAUTH_STATE, None)
@@ -148,6 +149,7 @@ async def google_oauth_callback(
             code=code,
             nonce=nonce,
             code_verifier=code_verifier,
+            callback_scopes=tuple(scope.split()) if scope else (),
         )
     except OAuthError as oauth_error:
         raise HTTPException(

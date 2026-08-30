@@ -71,7 +71,7 @@ Context Smuggler is an autonomous Google Calendar context assistant rather than 
 ## Privacy and security
 
 - Use synthetic data for development, tests, screenshots, demonstrations, and public artifacts.
-- Request Google scopes incrementally and document restricted Gmail/Drive scope implications. Third-party OAuth belongs to the deferred collaboration phase.
+- Use one explicit Google Workspace consent flow for read-only Calendar, Gmail, and Drive access in the hackathon MVP. Keep later Calendar write permission incremental and document restricted Gmail/Drive scope implications. Third-party OAuth belongs to the deferred collaboration phase.
 - Encrypt refresh tokens, isolate every record by authenticated Google user, and enforce ownership on every briefing and source lookup.
 - Persist only bounded evidence excerpts and required metadata. Do not build a mailbox/Drive index or store full source bodies.
 - Redact names, addresses, search terms, URLs, source text, prompts, cookies, and tokens from logs.

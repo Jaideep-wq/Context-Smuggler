@@ -12,7 +12,7 @@ In a Google Cloud project controlled by the project owner:
 4. Add this exact local authorized redirect URI: `http://127.0.0.1:8000/auth/google/callback`.
 5. Keep the client ID and client secret outside Git.
 
-The app uses Google's server-side authorization-code flow with state, nonce, PKCE, offline access, and incremental authorization. Initial sign-in requests only `https://www.googleapis.com/auth/calendar.events.readonly`. After sign-in, the owner may connect Gmail and Drive independently. Those actions request `https://www.googleapis.com/auth/gmail.readonly` and `https://www.googleapis.com/auth/drive.readonly`, respectively. Both are restricted scopes; keep the OAuth app in Testing, list only the dedicated synthetic account as a test user, and do not use real private data.
+The app uses Google's server-side authorization-code flow with state, nonce, PKCE, and offline access. One explicit Google Workspace consent requests `https://www.googleapis.com/auth/calendar.events.readonly`, `https://www.googleapis.com/auth/gmail.readonly`, and `https://www.googleapis.com/auth/drive.readonly`. Gmail and Drive are restricted scopes; keep the OAuth app in Testing, list only the dedicated synthetic account as a test user, and do not use real private data. Calendar event-write permission remains a later, separate consent.
 
 Official references:
 
@@ -59,7 +59,7 @@ uv sync --frozen
 uv run uvicorn context_smuggler.app:app --reload
 ```
 
-Open `http://127.0.0.1:8000`, connect Calendar, then use the separate **Connect Gmail** and **Connect Drive** controls. Verify:
+Open `http://127.0.0.1:8000` and select **Connect Google Workspace**. Verify:
 
 - accepted meetings inside the 24-hour lookahead appear as eligible;
 - declined and cancelled events offer private status briefings, while unsupported all-day and explicit `#nobrief` events are skipped;

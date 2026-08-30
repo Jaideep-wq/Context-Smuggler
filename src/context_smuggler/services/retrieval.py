@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import html
+import logging
 import re
 from dataclasses import dataclass
 from datetime import datetime, timedelta
@@ -45,6 +46,7 @@ STOP_TERMS = {
 }
 SEARCH_LOOKBACK_DAYS = 90
 SEARCH_FUTURE_DAYS = 1
+LOGGER = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True, slots=True)
@@ -111,8 +113,19 @@ class Retriever:
                 candidates.extend(
                     await connector.search(request=request, limit=self.per_source_limit)
                 )
-            except SourceUnavailable:
+            except SourceUnavailable as error:
                 missing.append(connector.source)
+                LOGGER.warning(
+                    (
+                        "evidence_source_unavailable source=%s provider=%s "
+                        "connector=%s status=%s reason=%s"
+                    ),
+                    error.source.value,
+                    error.provider.value,
+                    type(connector).__name__,
+                    error.status_code,
+                    error.reason,
+                )
 
         normalized = tuple(_normalize(record) for record in candidates)
         relevant = tuple(record for record in normalized if _is_relevant(record, signals))

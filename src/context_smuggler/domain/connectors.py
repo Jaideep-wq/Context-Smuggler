@@ -22,10 +22,19 @@ class SourceProvider(StrEnum):
 
 
 class SourceUnavailable(RuntimeError):
-    def __init__(self, source: EvidenceSource, provider: SourceProvider) -> None:
+    def __init__(
+        self,
+        source: EvidenceSource,
+        provider: SourceProvider,
+        *,
+        status_code: int | None = None,
+        reason: str | None = None,
+    ) -> None:
         super().__init__(f"{provider.value} source is unavailable")
         self.source = source
         self.provider = provider
+        self.status_code = status_code
+        self.reason = reason
 
 
 @dataclass(frozen=True, slots=True)
@@ -78,7 +87,11 @@ class UnavailableEvidenceConnector:
         limit: int,
     ) -> Sequence[EvidenceRecord]:
         del request, limit
-        raise SourceUnavailable(self.source, self.provider)
+        raise SourceUnavailable(
+            self.source,
+            self.provider,
+            reason="not_connected_or_configured",
+        )
 
 
 class ConnectorConfigurationError(ValueError):

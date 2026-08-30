@@ -155,7 +155,7 @@ Secondary later: founders, account managers, recruiters, consultants, and resear
 
 ## 2.6 Core user journey
 
-1. The user signs in and grants Calendar access after a clear warning that generated summary text may be visible to attendees or anyone who can view the user’s calendar. Gmail and Drive are requested incrementally with clear explanations.
+1. The user signs in through one explicit read-only Google Workspace consent for Calendar, Gmail, and Drive. A later Calendar-write consent remains separate and includes a clear warning that generated summary text may be visible to attendees or anyone who can view the user’s calendar.
 2. The service periodically reconciles the next 24 hours of Calendar events.
 3. Deterministic policy applies the approved order: system/all-day/`#nobrief` skip; cancelled/declined receive private status briefs; strong routine signals skip; strong meeting/work signals brief; ambiguous events brief conservatively. Attendees are a secondary retrieval/UI signal, not an eligibility requirement.
 4. At due time, the worker collects Calendar signals, attendees, previous instances, direct attachments, Gmail threads, and Drive documents including relevant Meet transcript artifacts under strict budgets.
@@ -171,7 +171,7 @@ Secondary later: founders, account managers, recruiters, consultants, and resear
 | ID | Requirement | Priority |
 |---|---|---|
 | FR-01 | Authenticate a user and isolate all data by Google `sub`. | Must |
-| FR-02 | Connect Calendar with offline access and incremental OAuth. | Must |
+| FR-02 | Connect read-only Calendar, Gmail, and Drive with offline access in one explicit Google Workspace OAuth flow; request Calendar write later. | Must |
 | FR-03 | Reconcile upcoming events every five minutes and schedule eligible events idempotently. | Must |
 | FR-04 | Extract title, description, attendees, organizer, attachments, links, recurrence, timing, RSVP, visibility, and prior-instance signals. | Must |
 | FR-05 | Retrieve Calendar history, Gmail messages/threads, Drive files/content including relevant Meet transcript documents, and direct attachments through the user’s permissions. | Must |
@@ -214,7 +214,7 @@ The product succeeds when an eligible meeting moves autonomously from Calendar d
 
 ## 2.10 MVP acceptance criteria
 
-1. One user can complete OAuth in test mode and connect Calendar, Gmail, and Drive independently.
+1. One user can complete a single Google Workspace OAuth flow in test mode and connect read-only Calendar, Gmail, and Drive.
 2. A newly created eligible event is discovered and deterministically classified within one scheduler interval; skipped entries record a reason without invoking the model.
 3. An eligible event produces a private briefing by T−30 with all applicable sections; zero attendees is valid and missing evidence is reported explicitly.
 4. Every factual claim links to at least one Calendar/Gmail/Drive evidence record that was actually supplied to the model.
@@ -235,7 +235,7 @@ The product succeeds when an eligible meeting moves autonomously from Calendar d
 
 ## 3.1 Must-have MVP
 
-- Server-side Google sign-in/OAuth with test users and incremental source connections.
+- Server-side Google sign-in/OAuth with test users and one explicit read-only Google Workspace connection.
 - Calendar discovery and eligibility policy.
 - Deterministic event eligibility or skip policy, including no-attendee eligibility, private cancelled/declined handling, `#nobrief`, and visible reasons.
 - Meeting scheduling at T−45, publication by T−30, and revision-gated T−10 freshness.
@@ -1033,9 +1033,9 @@ Audit records are privacy-safe and do not include source content, titles, attend
 ## 10.1 Google OAuth flow
 
 1. Server-side authorization-code flow with Google Identity Services, HTTPS redirect, one-time `state`, nonce, and PKCE.
-2. Initial sign-in requests `openid email profile` and Calendar read. Enabling publication incrementally requests Calendar event write after the user acknowledges that the description summary may be visible to attendees or calendar viewers even when an event has no attendees. Request `access_type=offline` because work occurs without the user; Google documents offline access as required for predetermined/background API calls. [Web-server OAuth](https://developers.google.com/identity/protocols/oauth2/web-server)
+2. Initial sign-in requests `openid email profile` plus read-only Calendar, Gmail, and Drive. Enabling publication later requests Calendar event write after the user acknowledges that the description summary may be visible to attendees or calendar viewers even when an event has no attendees. Request `access_type=offline` because work occurs without the user; Google documents offline access as required for predetermined/background API calls. [Web-server OAuth](https://developers.google.com/identity/protocols/oauth2/web-server)
 3. Inspect granted scopes after callback; never assume all requested scopes were granted.
-4. Incremental consent buttons request Gmail, Drive, and later Calendar event write only when the user enables each feature. Google consent uses `include_granted_scopes=true`. Third-party OAuth is deferred with collaboration connectors.
+4. One clearly labeled consent connects read-only Calendar, Gmail, and Drive. Calendar event write is still requested incrementally only when the user enables publishing. Google consent uses `include_granted_scopes=true`. Third-party OAuth is deferred with collaboration connectors.
 5. Verify ID token issuer/audience/expiry/nonce; use Google `sub` as identity.
 6. Store encrypted refresh token; issue a short server session in a Secure, HttpOnly, SameSite=Lax cookie. Rotate session on login/privilege change.
 7. Manual disconnect revokes the token where possible, deletes ciphertext, stops watches/jobs, optionally removes only currently owned/unchanged managed description blocks, and starts data deletion.
@@ -1096,7 +1096,7 @@ No Gmail modify/send, no full-calendar management scope, no Drive write, and no 
 - OAuth consent screen stays External/Testing with explicit test users during the hackathon. Public verification is not on the critical path.
 - External Testing tokens for non-profile scopes expire in seven days. Reauthorize the demo account after 2026-08-24 and again during final rehearsal if needed. [OAuth app audience](https://support.google.com/cloud/answer/15549945)
 - Restricted `gmail.readonly` and `drive.readonly` would require restricted-scope verification for a general public launch; if data is transmitted/stored server-side, Google may require an annual approved security assessment. [Restricted scope verification](https://developers.google.com/identity/protocols/oauth2/production-readiness/restricted-scope-verification)
-- Explain restricted access in onboarding, request it incrementally, and make Calendar-only/partial mode functional when it is not granted.
+- Explain restricted access in onboarding, use only the synthetic test account during the hackathon, and make partial mode functional when a connected API later fails or is revoked.
 
 ## 10.8 Managing shared-description disclosure
 
@@ -1685,7 +1685,7 @@ Measured local results are recorded in `docs/phase-4-evaluation.md`.
 
 **Objective:** Replace synthetic retrieval with real Gmail, Drive, and Drive-hosted Meet-transcript evidence paths while preserving traceability and safe partial results.
 
-**Deliverables:** a provider-neutral source connector registry; incremental Gmail and Drive consent; bounded Gmail search/fetch/MIME parsing; Drive search/metadata/export, direct attachment resolution, and Meet transcript-document handling; evidence normalization, deduplication, recency handling, cross-source ranking, stable source links, typed citation validation, coverage/reconnect states, and minimized evidence persistence.
+**Deliverables:** a provider-neutral source connector registry; one explicit read-only Calendar/Gmail/Drive consent; bounded Gmail search/fetch/MIME parsing; Drive search/metadata/export, direct attachment resolution, and Meet transcript-document handling; evidence normalization, deduplication, recency handling, cross-source ranking, stable source links, typed citation validation, coverage/reconnect states, and minimized evidence persistence.
 
 **Components affected:** source connector ports/registry, Gmail and Drive adapters, retrieval/ranking, evidence and citation models, onboarding UI, briefing page, contract/security/evaluation tests, and synthetic Google Workspace fixtures.
 
@@ -1866,7 +1866,7 @@ Scale: Likelihood (L) and Impact (I) are 1–5. Score = L×I. Owners are impleme
 
 | Rank | Risk | L | I | Score | Mitigation / trigger / contingency |
 |---:|---|---:|---:|---:|---|
-| 1 | Restricted Gmail/Drive scopes and OAuth approval expectations | 5 | 5 | 25 | Hackathon uses External/Testing + named synthetic test user; incremental consent; document public-launch verification/security-assessment gap. Reauthorize in final week. If live Drive blocks, keep direct attachments + mock Drive and disclose. |
+| 1 | Restricted Gmail/Drive scopes and OAuth approval expectations | 5 | 5 | 25 | Hackathon uses External/Testing + named synthetic test user; one explicit Google Workspace consent; document public-launch verification/security-assessment gap. Reauthorize in final week. If live Drive blocks, keep direct attachments + mock Drive and disclose. |
 | 2 | Time remaining before submission | 4 | 5 | 20 | Six milestones only; complete synthetic product in Milestone 2; daily acceptance run; strict cut order; separate submission work. No personal-event mode, add-on, Notion, or watches until the meeting core is green. |
 | 3 | Retrieval misses or ranks obsolete/noisy context | 4 | 4 | 16 | Direct attachment/series/attendee features, strict caps, cross-source hybrid ranking, conflict handling, gold recall dataset. Surface missing context. |
 | 4 | Hallucinated or mismatched citations | 3 | 5 | 15 | Atomic typed claims, evidence IDs only, deterministic membership/entailment validator, confidence caps, one repair, fail/drop unsupported text. |
@@ -1902,7 +1902,7 @@ Risk review cadence: at the end of each milestone, update likelihood/impact, rec
 | D-08 | Insert one short disclosure-safe managed block into the original event description. | Private companion event; private extended property; Calendar add-on only. | Explicit user decision on 2026-08-15; simplest direct Calendar UX with no extra event. Accepted costs: summary/calendar may be shared, broader write scope, and edit-permission limitations. |
 | D-09 | Calendar add-on is should-have. | Core MVP or omit forever. | Better UX later, but second runtime/install flow is not worth critical-path risk. |
 | D-10 | Notion remains an optional post-MVP publisher or linked/shared-page source. | Core datastore/page; broad workspace search; Phase 4 fallback. | Avoid an external dependency and permission scope creep on the hackathon critical path. |
-| D-11 | Gmail and Drive are requested incrementally in Testing; third-party consent is deferred. | Ask all upfront; metadata/picker-only; public verification now. | Autonomous retrieval needs restricted/read access; incremental consent minimizes surprise; verification cannot fit the hackathon. |
+| D-11 | Calendar, Gmail, and Drive read access use one explicit Google Workspace consent in Testing; Calendar write and third-party consent remain deferred/incremental. | Three separate source consents; metadata/picker-only; public verification now. | Explicit owner decision after live incremental-scope persistence proved unreliable; one test-account flow is clearer and more dependable for autonomous retrieval while preserving separation for write access. |
 | D-12 | Store minimized evidence excerpts, not full source bodies. | Full index/cache; no evidence persistence. | Allows citation display/version audit while reducing restricted data and deletion burden. |
 | D-13 | Deterministic base ranking + bounded Gemini semantic score. | Embeddings/vector database; LLM-only retrieval. | No ACL/index pipeline, predictable budgets, enough candidate volume, explainable behavior. |
 | D-14 | Model never publishes or owns state transitions. | Give agent Calendar/Firestore write tools. | Prevents duplicate writes, leakage, and prompt-injected actions; preserves agentic semantic value. |

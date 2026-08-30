@@ -94,6 +94,24 @@ def test_gmail_search_paginates_and_normalizes_only_metadata_and_snippets() -> N
     assert list_requests[0].url.params["q"].startswith("after:2026/05/30")
     detail_requests = [item for item in observed if not item.url.path.endswith("/messages")]
     assert all(item.url.params["format"] == "metadata" for item in detail_requests)
+    assert all("fields" not in item.url.params for item in detail_requests)
+
+
+def test_gmail_search_retries_one_transport_timeout() -> None:
+    attempts = 0
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal attempts
+        attempts += 1
+        if attempts == 1:
+            raise httpx.ReadTimeout("synthetic timeout", request=request)
+        return httpx.Response(200, json={"messages": []})
+
+    connector = GoogleGmailConnector(access_token, transport=httpx.MockTransport(handler))
+    evidence = asyncio.run(connector.search(request=search_request(), limit=2))
+
+    assert evidence == ()
+    assert attempts == len(build_gmail_queries(search_request())) + 1
 
 
 def test_drive_prioritizes_attachment_then_normalizes_search_and_export() -> None:
@@ -217,8 +235,20 @@ def test_drive_discovers_only_event_relevant_meet_transcripts() -> None:
 def test_google_source_permission_failure_is_reported_as_unavailable(
     connector_type: type[GoogleGmailConnector] | type[GoogleDriveConnector],
 ) -> None:
-    transport = httpx.MockTransport(lambda request: httpx.Response(403, json={"error": {}}))
+    transport = httpx.MockTransport(
+        lambda request: httpx.Response(
+            403,
+            json={
+                "error": {
+                    "status": "PERMISSION_DENIED",
+                    "errors": [{"reason": "accessNotConfigured"}],
+                }
+            },
+        )
+    )
     connector = connector_type(access_token, transport=transport)
 
-    with pytest.raises(SourceUnavailable):
+    with pytest.raises(SourceUnavailable) as captured:
         asyncio.run(connector.search(request=search_request(), limit=2))
+    assert captured.value.status_code == 403
+    assert captured.value.reason == "PERMISSION_DENIED:accessNotConfigured"

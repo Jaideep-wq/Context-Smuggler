@@ -25,8 +25,11 @@ MAX_PAGES_PER_QUERY = 2
 MAX_PROVIDER_RESULTS = 20
 MAX_TRANSCRIPT_CANDIDATES = 5
 MAX_EXCERPT_INPUT_CHARS = 4000
+GMAIL_HTTP_TIMEOUT_SECONDS = 25
+GOOGLE_REQUEST_ATTEMPTS = 2
 EMAIL_PATTERN = re.compile(r"^[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}$", re.IGNORECASE)
 DRIVE_ID_PATTERN = re.compile(r"^[A-Za-z0-9_-]{5,}$")
+SAFE_PROVIDER_REASON = re.compile(r"^[A-Za-z0-9_.:-]{1,120}$")
 GOOGLE_DOC_MIME = "application/vnd.google-apps.document"
 TEXT_MIME_TYPES = {"text/plain", "text/markdown", "text/csv"}
 
@@ -92,7 +95,10 @@ class GoogleGmailConnector:
         token = await self._access_token()
         message_refs: list[dict[str, Any]] = []
         seen: set[str] = set()
-        async with httpx.AsyncClient(transport=self._transport, timeout=10) as client:
+        async with httpx.AsyncClient(
+            transport=self._transport,
+            timeout=GMAIL_HTTP_TIMEOUT_SECONDS,
+        ) as client:
             for query_value in build_gmail_queries(request):
                 page_token: str | None = None
                 for _ in range(MAX_PAGES_PER_QUERY):
@@ -136,7 +142,6 @@ class GoogleGmailConnector:
                     params={
                         "format": "metadata",
                         "metadataHeaders": ["Subject", "From", "To", "Date"],
-                        "fields": ("id,threadId,internalDate,snippet,labelIds,payload(headers)"),
                     },
                     source=self.source,
                     provider=self.provider,
@@ -283,22 +288,48 @@ async def _get_json(
     source: EvidenceSource,
     provider: SourceProvider,
 ) -> dict[str, Any]:
-    try:
-        response = await client.get(
-            url,
-            params=params,
-            headers={"Authorization": f"Bearer {token}", "Accept": "application/json"},
-        )
-    except httpx.HTTPError as error:
-        raise SourceUnavailable(source, provider) from error
+    response: httpx.Response | None = None
+    for attempt in range(GOOGLE_REQUEST_ATTEMPTS):
+        try:
+            response = await client.get(
+                url,
+                params=params,
+                headers={"Authorization": f"Bearer {token}", "Accept": "application/json"},
+            )
+            break
+        except httpx.TimeoutException as error:
+            if attempt + 1 == GOOGLE_REQUEST_ATTEMPTS:
+                raise SourceUnavailable(
+                    source,
+                    provider,
+                    reason=type(error).__name__,
+                ) from error
+        except httpx.HTTPError as error:
+            raise SourceUnavailable(
+                source,
+                provider,
+                reason=type(error).__name__,
+            ) from error
+    if response is None:  # pragma: no cover - the bounded loop always returns or raises
+        raise SourceUnavailable(source, provider, reason="NoResponse")
     if response.is_error:
-        raise SourceUnavailable(source, provider)
+        raise SourceUnavailable(
+            source,
+            provider,
+            status_code=response.status_code,
+            reason=_provider_error_reason(response),
+        )
     try:
         payload = response.json()
     except ValueError as error:
-        raise SourceUnavailable(source, provider) from error
+        raise SourceUnavailable(
+            source,
+            provider,
+            status_code=response.status_code,
+            reason="InvalidJSON",
+        ) from error
     if not isinstance(payload, dict):
-        raise SourceUnavailable(source, provider)
+        raise SourceUnavailable(source, provider, reason="InvalidPayload")
     return payload
 
 
@@ -423,3 +454,24 @@ def _list_of_mappings(value: object) -> list[dict[str, Any]]:
 
 def _string(value: object) -> str:
     return value if isinstance(value, str) else ""
+
+
+def _provider_error_reason(response: httpx.Response) -> str | None:
+    """Extract only non-sensitive Google error identifiers for diagnostics."""
+
+    try:
+        payload = response.json()
+    except ValueError:
+        return None
+    error = _mapping(_mapping(payload).get("error"))
+    values: list[str] = []
+    status = _string(error.get("status"))
+    if status:
+        values.append(status)
+    for item in _list_of_mappings(error.get("errors")):
+        reason = _string(item.get("reason"))
+        if reason:
+            values.append(reason)
+            break
+    combined = ":".join(dict.fromkeys(values))
+    return combined if SAFE_PROVIDER_REASON.fullmatch(combined) else None

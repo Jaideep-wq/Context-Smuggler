@@ -93,12 +93,13 @@ class GoogleOAuthClient:
             .rstrip(b"=")
             .decode()
         )
+        requested_scopes = tuple(dict.fromkeys((*INITIAL_SCOPES, *additional_scopes)))
         query = urlencode(
             {
                 "client_id": self.client_id,
                 "redirect_uri": redirect_uri,
                 "response_type": "code",
-                "scope": " ".join((*INITIAL_SCOPES, *additional_scopes)),
+                "scope": " ".join(requested_scopes),
                 "access_type": "offline",
                 "include_granted_scopes": "true",
                 "prompt": "consent",

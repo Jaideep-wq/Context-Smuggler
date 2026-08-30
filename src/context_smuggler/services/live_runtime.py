@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import logging
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
@@ -25,7 +26,13 @@ from context_smuggler.auth.models import (
     ReauthorizationRequired,
     User,
 )
-from context_smuggler.auth.oauth import CALENDAR_READ_SCOPE, DRIVE_READ_SCOPE, GMAIL_READ_SCOPE
+from context_smuggler.auth.oauth import (
+    CALENDAR_READ_SCOPE,
+    CONTEXT_SCOPES,
+    DRIVE_READ_SCOPE,
+    GMAIL_READ_SCOPE,
+    INITIAL_SCOPES,
+)
 from context_smuggler.auth.repository import InMemoryIdentityRepository
 from context_smuggler.auth.slack_oauth import SlackAuthorizationRequest, SlackOAuthGrant
 from context_smuggler.config import Settings
@@ -48,6 +55,8 @@ from context_smuggler.services.live_briefing import (
 )
 from context_smuggler.services.retrieval import Retriever
 from context_smuggler.services.validation import validate_briefing
+
+LOGGER = logging.getLogger(__name__)
 
 
 class OAuthGateway(Protocol):
@@ -145,14 +154,10 @@ class LiveRuntime:
         self._events_by_owner: dict[str, dict[str, LiveEventView]] = {}
 
     def begin_oauth(self, *, context_source: EvidenceSource | None = None) -> AuthorizationRequest:
-        additional_scopes: tuple[str, ...] = ()
-        if context_source is EvidenceSource.GMAIL:
-            additional_scopes = (GMAIL_READ_SCOPE,)
-        elif context_source is EvidenceSource.DRIVE:
-            additional_scopes = (DRIVE_READ_SCOPE,)
+        del context_source
         return self.oauth.begin(
             redirect_uri=self.settings.oauth_redirect_uri,
-            additional_scopes=additional_scopes,
+            additional_scopes=CONTEXT_SCOPES,
         )
 
     async def complete_oauth(
@@ -161,6 +166,7 @@ class LiveRuntime:
         code: str,
         nonce: str,
         code_verifier: str,
+        callback_scopes: tuple[str, ...] = (),
     ) -> User:
         result = await self.oauth.exchange(
             code=code,
@@ -177,9 +183,32 @@ class LiveRuntime:
             self.repository.connection(existing_user.user_id) if existing_user is not None else None
         )
         previous_scopes = existing.granted_scopes if existing is not None else ()
-        granted_scopes = tuple(dict.fromkeys((*previous_scopes, *result.tokens.granted_scopes)))
-        if CALENDAR_READ_SCOPE not in granted_scopes:
-            raise OAuthError("Google Calendar read permission was not granted")
+        allowed_scopes = set((*INITIAL_SCOPES, *CONTEXT_SCOPES))
+        verified_callback_scopes = tuple(
+            scope for scope in callback_scopes if scope in allowed_scopes
+        )
+        granted_scopes = tuple(
+            dict.fromkeys(
+                (
+                    *previous_scopes,
+                    *result.tokens.granted_scopes,
+                    *verified_callback_scopes,
+                )
+            )
+        )
+        required_scopes = {
+            CALENDAR_READ_SCOPE: "Calendar",
+            GMAIL_READ_SCOPE: "Gmail",
+            DRIVE_READ_SCOPE: "Drive",
+        }
+        missing_permissions = [
+            name for scope, name in required_scopes.items() if scope not in granted_scopes
+        ]
+        if missing_permissions:
+            raise OAuthError(
+                "Google did not grant required read access for " + ", ".join(missing_permissions)
+            )
+        LOGGER.info("google_workspace_scopes calendar=true gmail=true drive=true")
         if refresh_token is None and existing is not None:
             refresh_token = self._decrypt_connection(existing)
         if refresh_token is None:
@@ -483,6 +512,11 @@ class LiveRuntime:
         else:
             drive = UnavailableEvidenceConnector(EvidenceSource.DRIVE, SourceProvider.DRIVE)
         connectors: list[EvidenceConnector] = [gmail, drive]
+        LOGGER.info(
+            "google_workspace_connectors gmail=%s drive=%s",
+            type(gmail).__name__,
+            type(drive).__name__,
+        )
         slack_connection = self.repository.external_connection(user_id, SourceProvider.SLACK.value)
         if (
             slack_connection is not None
