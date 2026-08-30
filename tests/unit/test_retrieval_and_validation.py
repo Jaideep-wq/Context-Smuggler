@@ -25,8 +25,10 @@ from context_smuggler.services.retrieval import (
     build_query_signals,
 )
 from context_smuggler.services.validation import (
+    SAFE_CALENDAR_SUMMARY_FALLBACK,
     BriefingValidationError,
     validate_briefing,
+    validate_briefing_with_safe_summary,
 )
 
 
@@ -281,6 +283,22 @@ def test_calendar_summary_rejects_verbatim_evidence_excerpt() -> None:
 
     with pytest.raises(BriefingValidationError, match="evidence excerpt"):
         validate_briefing(unsafe, result.evidence)
+
+
+def test_unsafe_calendar_summary_uses_non_factual_safe_fallback() -> None:
+    _, result, output = asyncio.run(retrieval_fixture())
+    current = next(item for item in result.evidence if item.evidence_id == "cal_current_event")
+    unsafe = output.model_copy(
+        update={
+            "short_summary": current.excerpt,
+            "short_summary_evidence_ids": (current.evidence_id,),
+        }
+    )
+
+    validated = validate_briefing_with_safe_summary(unsafe, result.evidence)
+
+    assert validated.output.short_summary == SAFE_CALENDAR_SUMMARY_FALLBACK
+    assert validated.output.short_summary_evidence_ids == (current.evidence_id,)
 
 
 def test_calendar_summary_cannot_disclose_private_source_details() -> None:

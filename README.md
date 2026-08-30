@@ -71,7 +71,7 @@ Important current settings:
 | `SLACK_CLIENT_ID` / `SLACK_CLIENT_SECRET` | Deferred optional-phase Slack app credentials; unused by the MVP UI. | empty |
 | `SLACK_OAUTH_REDIRECT_URI` | Deferred optional-phase Slack callback. | derived from `BASE_URL` |
 
-`MODEL_MODE=adk` also requires `GOOGLE_CLOUD_PROJECT` and Vertex credentials available through Application Default Credentials. `MOCK_MODE=false` enables live read-only Calendar, Gmail, and Drive retrieval through one Google Workspace authorization and requires all Google OAuth/session/token settings. Follow [docs/google-oauth-setup.md](docs/google-oauth-setup.md) for the synthetic-account smoke test. The preserved Slack prototype and [docs/slack-setup.md](docs/slack-setup.md) belong to the deferred optional phase and are not part of MVP acceptance.
+`MODEL_MODE=adk` also requires `GOOGLE_CLOUD_PROJECT` and Vertex credentials available through Application Default Credentials. The Google Workspace OAuth grant does not provide Vertex credentials. Follow [docs/gemini-setup.md](docs/gemini-setup.md) to run the configuration check and one fictional end-to-end Gemini smoke test. `MOCK_MODE=false` enables live read-only Calendar, Gmail, and Drive retrieval through one Google Workspace authorization and requires all Google OAuth/session/token settings. Follow [docs/google-oauth-setup.md](docs/google-oauth-setup.md) for the synthetic-account source smoke test. The preserved Slack prototype and [docs/slack-setup.md](docs/slack-setup.md) belong to the deferred optional phase and are not part of MVP acceptance.
 
 ## Repository layout
 
@@ -96,6 +96,7 @@ docs/
   architecture.mmd       architecture diagram source
   privacy-and-data-flow.md
   google-oauth-setup.md   synthetic-account live smoke-test instructions
+  gemini-setup.md         Vertex AI readiness and synthetic model smoke test
   slack-setup.md          deferred optional Slack connector validation
   phase-4-evaluation.md   retrieval, citation, and security gate results
 ```

@@ -54,7 +54,7 @@ from context_smuggler.services.live_briefing import (
     build_connected_retrieval,
 )
 from context_smuggler.services.retrieval import Retriever
-from context_smuggler.services.validation import validate_briefing
+from context_smuggler.services.validation import validate_briefing_with_safe_summary
 
 LOGGER = logging.getLogger(__name__)
 
@@ -436,7 +436,7 @@ class LiveRuntime:
             retrieval=retrieval.result,
             job_id=job_id,
         )
-        validated = validate_briefing(
+        validated = validate_briefing_with_safe_summary(
             output,
             retrieval.result.evidence,
             missing_sources=retrieval.result.missing_sources,

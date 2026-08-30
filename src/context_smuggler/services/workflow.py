@@ -24,7 +24,7 @@ from context_smuggler.mock_workspace.repository import InMemoryRepository
 from context_smuggler.mock_workspace.scenario import SyntheticWorkspace
 from context_smuggler.services.publisher import ManagedBlockPublisher, PublicationConflict
 from context_smuggler.services.retrieval import RetrievalResult, Retriever
-from context_smuggler.services.validation import validate_briefing
+from context_smuggler.services.validation import validate_briefing_with_safe_summary
 
 
 def _event_revision(event: CalendarEvent) -> str:
@@ -215,7 +215,7 @@ class BriefingWorkflow:
                     retrieval=retrieval,
                     job_id=job.job_id,
                 )
-            validated = validate_briefing(
+            validated = validate_briefing_with_safe_summary(
                 output,
                 retrieval.evidence,
                 missing_sources=retrieval.missing_sources,

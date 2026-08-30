@@ -10,6 +10,7 @@ from google.adk.apps import App
 from google.adk.models import Gemini
 from google.adk.runners import InMemoryRunner
 from google.genai import types
+from pydantic import ValidationError
 
 from context_smuggler.agent.prompt import build_meeting_prompt
 from context_smuggler.agent.schemas import Claim, MeetingBriefOutput
@@ -35,6 +36,10 @@ Never invent a source ID, URL, cancellation reason, or decline reason. Attendees
 Use low confidence for evidence-backed inference and leave uncertainties empty; deterministic
 application code adds source and missing-context notices.
 Return only the configured structured output. Do not take actions or request more tools."""
+
+
+class ModelSynthesisError(RuntimeError):
+    """Raised when one bounded model attempt does not produce a valid briefing."""
 
 
 class Synthesizer(Protocol):
@@ -64,12 +69,11 @@ def build_adk_app(settings: Settings) -> App:
             retry_options=types.HttpRetryOptions(attempts=3),
         ),
         instruction=AGENT_INSTRUCTION,
-        output_schema=MeetingBriefOutput,
         generate_content_config=types.GenerateContentConfig(
-            temperature=0.1,
-            max_output_tokens=2048,
+            response_mime_type="application/json",
+            max_output_tokens=8192,
         ),
-        mode="single_turn",
+        mode="chat",
         tools=[],
     )
     return App(name=APP_NAME, root_agent=root_agent)
@@ -110,13 +114,18 @@ class AdkGeminiSynthesizer:
                 final_payload = agent_event.output
             elif agent_event.content and agent_event.content.parts:
                 final_payload = agent_event.content.parts[0].text
-        if isinstance(final_payload, MeetingBriefOutput):
-            return final_payload
-        if isinstance(final_payload, str):
-            return MeetingBriefOutput.model_validate(json.loads(final_payload))
-        if isinstance(final_payload, dict):
-            return MeetingBriefOutput.model_validate(final_payload)
-        raise ValueError("ADK agent did not return a structured meeting briefing")
+        try:
+            if isinstance(final_payload, MeetingBriefOutput):
+                return final_payload
+            if isinstance(final_payload, str):
+                return MeetingBriefOutput.model_validate(json.loads(final_payload))
+            if isinstance(final_payload, dict):
+                return MeetingBriefOutput.model_validate(final_payload)
+        except (json.JSONDecodeError, ValidationError) as error:
+            raise ModelSynthesisError(
+                "Gemini returned a briefing that did not match the required schema"
+            ) from error
+        raise ModelSynthesisError("Gemini did not return a structured meeting briefing")
 
 
 class FakeSynthesizer:

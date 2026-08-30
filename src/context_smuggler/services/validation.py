@@ -72,6 +72,7 @@ FORBIDDEN_SUMMARY_PHRASES = {
     "relationship history",
     "source link",
 }
+SAFE_CALENDAR_SUMMARY_FALLBACK = "Context Smuggler briefing ready."
 
 
 class BriefingValidationError(ValueError):
@@ -144,6 +145,44 @@ def validate_briefing(
     )
 
 
+def validate_briefing_with_safe_summary(
+    output: MeetingBriefOutput,
+    evidence: tuple[EvidenceRecord, ...],
+    missing_sources: tuple[EvidenceSource, ...] = (),
+    deterministic_uncertainties: tuple[str, ...] = (),
+) -> ValidatedBriefing:
+    """Preserve a private brief when only its disclosure-safe Calendar line is rejected."""
+
+    try:
+        return validate_briefing(
+            output,
+            evidence,
+            missing_sources=missing_sources,
+            deterministic_uncertainties=deterministic_uncertainties,
+        )
+    except BriefingValidationError as error:
+        if not str(error).startswith("Calendar summary"):
+            raise
+    current = next(
+        (item for item in evidence if item.metadata.get("kind") == "current_event"),
+        None,
+    )
+    if current is None:
+        raise BriefingValidationError("Current Calendar evidence is required for safe fallback")
+    fallback = output.model_copy(
+        update={
+            "short_summary": SAFE_CALENDAR_SUMMARY_FALLBACK,
+            "short_summary_evidence_ids": (current.evidence_id,),
+        }
+    )
+    return validate_briefing(
+        fallback,
+        evidence,
+        missing_sources=missing_sources,
+        deterministic_uncertainties=deterministic_uncertainties,
+    )
+
+
 def _resolve_claim_evidence(
     claim: Claim,
     evidence_by_id: dict[str, EvidenceRecord],
@@ -188,6 +227,8 @@ def _validate_short_summary(
         raise BriefingValidationError(
             "Calendar summary must use only the current shared event as evidence"
         )
+    if summary == SAFE_CALENDAR_SUMMARY_FALLBACK:
+        return
     if not _text_is_supported(summary, tuple(cited)):
         raise BriefingValidationError("Calendar summary is not grounded in its cited evidence")
     if _copies_long_evidence_phrase(summary, tuple(cited)):
