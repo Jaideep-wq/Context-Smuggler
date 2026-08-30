@@ -46,6 +46,9 @@ class Settings(BaseSettings):
     google_oauth_redirect_uri: HttpUrl | None = Field(
         default=None, alias="GOOGLE_OAUTH_REDIRECT_URI"
     )
+    slack_client_id: SecretStr | None = Field(default=None, alias="SLACK_CLIENT_ID")
+    slack_client_secret: SecretStr | None = Field(default=None, alias="SLACK_CLIENT_SECRET")
+    slack_oauth_redirect_uri: HttpUrl | None = Field(default=None, alias="SLACK_OAUTH_REDIRECT_URI")
     session_secret: SecretStr | None = Field(default=None, alias="SESSION_SECRET")
     session_cookie_secure: bool = Field(default=False, alias="SESSION_COOKIE_SECURE")
     token_encryption_key: SecretStr | None = Field(default=None, alias="TOKEN_ENCRYPTION_KEY")
@@ -81,6 +84,12 @@ class Settings(BaseSettings):
                 raise ValueError("TOKEN_ENCRYPTION_KEY must be URL-safe base64") from error
             if len(key) != 32:
                 raise ValueError("TOKEN_ENCRYPTION_KEY must decode to exactly 32 bytes")
+        slack_client = bool(self.slack_client_id and self.slack_client_id.get_secret_value())
+        slack_secret = bool(
+            self.slack_client_secret and self.slack_client_secret.get_secret_value()
+        )
+        if slack_client != slack_secret:
+            raise ValueError("SLACK_CLIENT_ID and SLACK_CLIENT_SECRET must be set together")
         if self.app_env in {"staging", "production"} and not self.session_cookie_secure:
             raise ValueError("SESSION_COOKIE_SECURE must be true outside local/test environments")
         return self
@@ -90,6 +99,21 @@ class Settings(BaseSettings):
         if self.google_oauth_redirect_uri is not None:
             return str(self.google_oauth_redirect_uri)
         return f"{str(self.base_url).rstrip('/')}/auth/google/callback"
+
+    @property
+    def slack_redirect_uri(self) -> str:
+        if self.slack_oauth_redirect_uri is not None:
+            return str(self.slack_oauth_redirect_uri)
+        return f"{str(self.base_url).rstrip('/')}/auth/slack/callback"
+
+    @property
+    def slack_configured(self) -> bool:
+        return bool(
+            self.slack_client_id
+            and self.slack_client_id.get_secret_value()
+            and self.slack_client_secret
+            and self.slack_client_secret.get_secret_value()
+        )
 
 
 @lru_cache(maxsize=1)

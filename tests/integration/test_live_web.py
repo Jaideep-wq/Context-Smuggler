@@ -1,7 +1,7 @@
 import asyncio
 import re
 from collections.abc import Awaitable, Callable
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from typing import cast
 from urllib.parse import parse_qs, urlparse
@@ -19,12 +19,24 @@ from context_smuggler.auth.models import (
     OAuthTokens,
     ReauthorizationRequired,
 )
-from context_smuggler.auth.oauth import CALENDAR_READ_SCOPE
+from context_smuggler.auth.oauth import (
+    CALENDAR_READ_SCOPE,
+    DRIVE_READ_SCOPE,
+    GMAIL_READ_SCOPE,
+)
+from context_smuggler.auth.slack_oauth import SlackAuthorizationRequest, SlackOAuthGrant
 from context_smuggler.composition import build_providers
 from context_smuggler.config import Settings
+from context_smuggler.domain.connectors import (
+    EvidenceConnector,
+    EvidenceSearchRequest,
+    SourceProvider,
+)
 from context_smuggler.domain.models import (
     CalendarEvent,
     EventStatus,
+    EvidenceRecord,
+    EvidenceSource,
     ResponseStatus,
 )
 from context_smuggler.domain.ports import CalendarGateway
@@ -35,7 +47,16 @@ ENCODED_KEY = "MDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDA="
 NOW = datetime(2026, 8, 24, 8, tzinfo=UTC)
 
 
-def live_settings() -> Settings:
+def live_settings(*, slack: bool = False) -> Settings:
+    slack_settings = (
+        {
+            "SLACK_CLIENT_ID": "slack-client",
+            "SLACK_CLIENT_SECRET": "slack-secret",
+            "SLACK_OAUTH_REDIRECT_URI": "http://test/auth/slack/callback",
+        }
+        if slack
+        else {}
+    )
     return Settings.model_validate(
         {
             "APP_ENV": "test",
@@ -46,6 +67,7 @@ def live_settings() -> Settings:
             "GOOGLE_OAUTH_REDIRECT_URI": "http://test/auth/google/callback",
             "SESSION_SECRET": "signed-session-secret",
             "TOKEN_ENCRYPTION_KEY": ENCODED_KEY,
+            **slack_settings,
         }
     )
 
@@ -72,9 +94,16 @@ class FakeOAuth:
         self.omit_refresh_token = False
         self.revocations: list[str] = []
         self.exchanges: list[tuple[str, str, str]] = []
+        self.additional_scopes: tuple[str, ...] = ()
 
-    def begin(self, *, redirect_uri: str) -> AuthorizationRequest:
+    def begin(
+        self,
+        *,
+        redirect_uri: str,
+        additional_scopes: tuple[str, ...] = (),
+    ) -> AuthorizationRequest:
         assert redirect_uri == "http://test/auth/google/callback"
+        self.additional_scopes = additional_scopes
         return AuthorizationRequest(
             url=("https://accounts.google.test/authorize?state=state-value&nonce=nonce-value"),
             state="state-value",
@@ -101,7 +130,7 @@ class FakeOAuth:
             tokens=OAuthTokens(
                 access_token="initial-access",
                 refresh_token=None if self.omit_refresh_token else f"refresh-{code}",
-                granted_scopes=("openid", CALENDAR_READ_SCOPE),
+                granted_scopes=("openid", CALENDAR_READ_SCOPE, *self.additional_scopes),
                 expires_in=3600,
             ),
         )
@@ -120,6 +149,34 @@ class FakeOAuth:
 
     async def revoke(self, refresh_token: str) -> bool:
         self.revocations.append(refresh_token)
+        return True
+
+
+class FakeSlackOAuth:
+    def __init__(self) -> None:
+        self.revocations: list[str] = []
+        self.exchanges: list[str] = []
+
+    def begin(self, *, redirect_uri: str) -> SlackAuthorizationRequest:
+        assert redirect_uri == "http://test/auth/slack/callback"
+        return SlackAuthorizationRequest(
+            url="https://slack.test/oauth?state=slack-state",
+            state="slack-state",
+        )
+
+    async def exchange(self, *, code: str, redirect_uri: str) -> SlackOAuthGrant:
+        assert redirect_uri == "http://test/auth/slack/callback"
+        self.exchanges.append(code)
+        return SlackOAuthGrant(
+            access_token="xoxp-synthetic-owner-token",
+            granted_scopes=("search:read",),
+            slack_user_id="U-SYNTHETIC",
+            workspace_id="T-SYNTHETIC",
+            workspace_name="Synthetic Context Workspace",
+        )
+
+    async def revoke(self, access_token: str) -> bool:
+        self.revocations.append(access_token)
         return True
 
 
@@ -238,6 +295,40 @@ class FakeCalendar(CalendarGateway):
         )
 
 
+@dataclass(frozen=True, slots=True)
+class StaticEvidenceConnector:
+    source: EvidenceSource
+    provider: SourceProvider
+    record: EvidenceRecord
+
+    async def search(
+        self,
+        *,
+        request: EvidenceSearchRequest,
+        limit: int,
+    ) -> tuple[EvidenceRecord, ...]:
+        assert request.terms
+        return (self.record,)[:limit]
+
+
+@dataclass(frozen=True, slots=True)
+class TokenCheckingConnector:
+    access_token: Callable[[], Awaitable[str]]
+    record: EvidenceRecord
+    source: EvidenceSource = EvidenceSource.COLLABORATION
+    provider: SourceProvider = SourceProvider.SLACK
+
+    async def search(
+        self,
+        *,
+        request: EvidenceSearchRequest,
+        limit: int,
+    ) -> tuple[EvidenceRecord, ...]:
+        assert request.terms
+        assert await self.access_token() == "xoxp-synthetic-owner-token"
+        return (self.record,)[:limit]
+
+
 class UnavailableCalendar(FakeCalendar):
     async def list_events(
         self,
@@ -265,14 +356,23 @@ class UpdatedBeforeOpenCalendar(FakeCalendar):
 
 def build_live_test_app(
     calendar_type: type[FakeCalendar] = FakeCalendar,
+    *,
+    gmail_factory: Callable[[Callable[[], Awaitable[str]]], EvidenceConnector] | None = None,
+    drive_factory: Callable[[Callable[[], Awaitable[str]]], EvidenceConnector] | None = None,
+    slack_oauth: FakeSlackOAuth | None = None,
+    slack_factory: Callable[[Callable[[], Awaitable[str]]], EvidenceConnector] | None = None,
 ) -> tuple[FastAPI, FakeOAuth]:
-    settings = live_settings()
+    settings = live_settings(slack=slack_oauth is not None)
     oauth = FakeOAuth()
     event = live_event()
     runtime = LiveRuntime(
         settings,
         oauth=oauth,
         calendar_factory=lambda access_token: calendar_type(access_token, event),
+        gmail_factory=gmail_factory,
+        drive_factory=drive_factory,
+        slack_oauth=slack_oauth,
+        slack_factory=slack_factory,
         now=lambda: NOW,
     )
     return create_app(settings, live_runtime=runtime), oauth
@@ -568,6 +668,117 @@ def test_live_session_cookie_is_http_only_and_same_site() -> None:
     assert "max-age=28800" in cookie
 
 
+def test_gmail_and_drive_are_authorized_incrementally_and_independently() -> None:
+    async def exercise() -> tuple[
+        Response,
+        Response,
+        tuple[str, ...],
+        tuple[str, ...],
+        Response,
+    ]:
+        application, oauth = build_live_test_app()
+        transport = ASGITransport(app=application)
+        async with AsyncClient(transport=transport, base_url="http://test") as client:
+            callback = await connect(client, code="owner")
+            initial = await client.get(callback.headers["location"])
+
+            gmail_start = await client.get(
+                "/auth/google/start?source=gmail",
+                follow_redirects=False,
+            )
+            gmail_scopes = oauth.additional_scopes
+            gmail_state = parse_qs(urlparse(gmail_start.headers["location"]).query)["state"][0]
+            gmail_callback = await client.get(
+                f"/auth/google/callback?state={gmail_state}&code=owner",
+                follow_redirects=False,
+            )
+            gmail_page = await client.get(gmail_callback.headers["location"])
+
+            drive_start = await client.get(
+                "/auth/google/start?source=drive",
+                follow_redirects=False,
+            )
+            drive_scopes = oauth.additional_scopes
+            drive_state = parse_qs(urlparse(drive_start.headers["location"]).query)["state"][0]
+            drive_callback = await client.get(
+                f"/auth/google/callback?state={drive_state}&code=owner",
+                follow_redirects=False,
+            )
+            connected_page = await client.get(drive_callback.headers["location"])
+        return initial, gmail_page, gmail_scopes, drive_scopes, connected_page
+
+    initial, gmail_page, gmail_scopes, drive_scopes, connected_page = asyncio.run(exercise())
+
+    assert "Connect Gmail" in initial.text
+    assert "Connect Drive" in initial.text
+    assert gmail_scopes == (GMAIL_READ_SCOPE,)
+    assert "Gmail connected" in gmail_page.text
+    assert "Connect Drive" in gmail_page.text
+    assert drive_scopes == (DRIVE_READ_SCOPE,)
+    assert "Gmail connected" in connected_page.text
+    assert "Drive connected" in connected_page.text
+
+
+def test_connected_gmail_and_drive_evidence_reaches_the_live_briefing_record() -> None:
+    gmail_record = EvidenceRecord(
+        evidence_id="gmail_live_decision",
+        source=EvidenceSource.GMAIL,
+        title="Apollo launch decision",
+        excerpt="Maya confirmed the phased rollout.",
+        occurred_at=NOW - timedelta(days=2),
+        source_url="https://mail.google.com/mail/u/0/#all/live-thread",
+        metadata={"provider": "gmail"},
+    )
+    drive_record = EvidenceRecord(
+        evidence_id="drive_live_brief",
+        source=EvidenceSource.DRIVE,
+        title="Apollo launch brief",
+        excerpt="The current brief lists the support handoff as open.",
+        occurred_at=NOW - timedelta(days=1),
+        source_url="https://drive.google.com/open?id=live-brief",
+        metadata={"provider": "drive"},
+    )
+
+    async def exercise() -> LiveRuntime:
+        application, _ = build_live_test_app(
+            gmail_factory=lambda token: StaticEvidenceConnector(
+                EvidenceSource.GMAIL,
+                SourceProvider.GMAIL,
+                gmail_record,
+            ),
+            drive_factory=lambda token: StaticEvidenceConnector(
+                EvidenceSource.DRIVE,
+                SourceProvider.DRIVE,
+                drive_record,
+            ),
+        )
+        transport = ASGITransport(app=application)
+        async with AsyncClient(transport=transport, base_url="http://test") as client:
+            for source in ("gmail", "drive"):
+                started = await client.get(
+                    f"/auth/google/start?source={source}",
+                    follow_redirects=False,
+                )
+                state_value = parse_qs(urlparse(started.headers["location"]).query)["state"][0]
+                callback = await client.get(
+                    f"/auth/google/callback?state={state_value}&code=owner",
+                    follow_redirects=False,
+                )
+                app_page = await client.get(callback.headers["location"])
+            event_ref = event_ref_for(app_page, "Apollo Launch Review")
+            event_page = await client.get(f"/app/events/{event_ref}")
+            assert event_page.status_code == 200
+        return cast(LiveRuntime, application.state.runtime)
+
+    runtime = asyncio.run(exercise())
+    briefing = next(iter(runtime.briefing_repository.briefings_by_id.values()))
+
+    assert {item.evidence_id for item in briefing.evidence}.issuperset(
+        {"gmail_live_decision", "drive_live_brief"}
+    )
+    assert briefing.missing_sources == ()
+
+
 def test_live_pages_send_browser_security_headers() -> None:
     async def exercise() -> Response:
         application, _ = build_live_test_app()
@@ -598,3 +809,102 @@ def test_missing_offline_token_does_not_create_an_orphan_user() -> None:
     assert callback.status_code == 400
     assert "offline access" in callback.text
     assert runtime.repository.user_for_subject("subject-owner") is None
+
+
+def test_slack_is_authorized_separately_encrypted_and_used_for_live_evidence() -> None:
+    slack_oauth = FakeSlackOAuth()
+    slack_record = EvidenceRecord(
+        evidence_id="slack_live_commitment",
+        source=EvidenceSource.COLLABORATION,
+        title="Slack · #apollo-launch · Maya",
+        excerpt="Maya committed to confirm support ownership before launch.",
+        occurred_at=NOW - timedelta(hours=6),
+        source_url="https://synthetic.slack.com/archives/C1/p1770000000000100",
+        metadata={"provider": "slack", "kind": "slack_message"},
+    )
+
+    async def exercise() -> tuple[Response, Response, Response, str, LiveRuntime]:
+        application, _ = build_live_test_app(
+            slack_oauth=slack_oauth,
+            slack_factory=lambda token: TokenCheckingConnector(token, slack_record),
+        )
+        transport = ASGITransport(app=application)
+        async with AsyncClient(transport=transport, base_url="http://test") as client:
+            google_callback = await connect(client, code="owner")
+            initial = await client.get(google_callback.headers["location"])
+
+            started = await client.get("/auth/slack/start", follow_redirects=False)
+            invalid = await client.get(
+                "/auth/slack/callback?state=wrong&code=slack-code",
+                follow_redirects=False,
+            )
+            assert invalid.status_code == 400
+            started = await client.get("/auth/slack/start", follow_redirects=False)
+            state_value = parse_qs(urlparse(started.headers["location"]).query)["state"][0]
+            callback = await client.get(
+                f"/auth/slack/callback?state={state_value}&code=slack-code",
+                follow_redirects=False,
+            )
+            connected = await client.get(callback.headers["location"])
+            runtime = cast(LiveRuntime, application.state.runtime)
+            user = runtime.repository.user_for_subject("subject-owner")
+            assert user is not None
+            connected_record = runtime.repository.external_connection(
+                user.user_id, SourceProvider.SLACK.value
+            )
+            assert connected_record is not None
+            assert connected_record.access_token_ciphertext is not None
+            encrypted_before_disconnect = connected_record.access_token_ciphertext
+            event_ref = event_ref_for(connected, "Apollo Launch Review")
+            briefing_page = await client.get(f"/app/events/{event_ref}")
+            csrf = csrf_from(connected)
+            disconnected = await client.post(
+                "/auth/slack/disconnect",
+                data={"csrf_token": csrf},
+                follow_redirects=False,
+            )
+            after_disconnect = await client.get(disconnected.headers["location"])
+            assert "Connect Slack" not in after_disconnect.text
+        return initial, connected, briefing_page, encrypted_before_disconnect, runtime
+
+    (
+        initial,
+        connected,
+        briefing_page,
+        encrypted_before_disconnect,
+        runtime,
+    ) = asyncio.run(exercise())
+    user = runtime.repository.user_for_subject("subject-owner")
+    assert user is not None
+    external = runtime.repository.external_connection(user.user_id, SourceProvider.SLACK.value)
+
+    assert "Connect Slack" not in initial.text
+    assert "Slack connected · Synthetic Context Workspace" not in connected.text
+    assert briefing_page.status_code == 200
+    briefing = next(iter(runtime.briefing_repository.briefings_by_id.values()))
+    assert "slack_live_commitment" in {item.evidence_id for item in briefing.evidence}
+    assert EvidenceSource.COLLABORATION not in briefing.missing_sources
+    assert encrypted_before_disconnect != "xoxp-synthetic-owner-token"
+    assert external is not None
+    assert external.access_token_ciphertext is None
+    assert slack_oauth.exchanges == ["slack-code"]
+    assert slack_oauth.revocations == ["xoxp-synthetic-owner-token"]
+
+
+def test_slack_routes_require_an_authenticated_google_owner() -> None:
+    async def exercise() -> tuple[Response, Response]:
+        application, _ = build_live_test_app(slack_oauth=FakeSlackOAuth())
+        transport = ASGITransport(app=application)
+        async with AsyncClient(transport=transport, base_url="http://test") as client:
+            return (
+                await client.get("/auth/slack/start", follow_redirects=False),
+                await client.get(
+                    "/auth/slack/callback?state=slack-state&code=code",
+                    follow_redirects=False,
+                ),
+            )
+
+    start, callback = asyncio.run(exercise())
+
+    assert start.status_code == 403
+    assert callback.status_code == 403

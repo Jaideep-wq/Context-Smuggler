@@ -2,6 +2,7 @@
 
 from collections.abc import Iterator, Sequence
 from dataclasses import dataclass
+from datetime import datetime
 from enum import StrEnum
 from typing import Protocol
 
@@ -27,6 +28,24 @@ class SourceUnavailable(RuntimeError):
         self.provider = provider
 
 
+@dataclass(frozen=True, slots=True)
+class EvidenceSearchRequest:
+    """Provider-neutral, bounded signals for one event retrieval attempt."""
+
+    terms: tuple[str, ...]
+    attendees: tuple[str, ...]
+    starts_after: datetime
+    starts_before: datetime
+    recurring_event_id: str | None = None
+    attachment_refs: tuple[str, ...] = ()
+
+    @property
+    def query(self) -> str:
+        """Return the plain synthetic-provider query, never provider query syntax."""
+
+        return " ".join((*self.terms, *self.attendees))
+
+
 class EvidenceConnector(Protocol):
     @property
     def source(self) -> EvidenceSource:
@@ -36,8 +55,30 @@ class EvidenceConnector(Protocol):
     def provider(self) -> SourceProvider:
         """Return the concrete provider used for this connector."""
 
-    async def search(self, *, query: str, limit: int) -> Sequence[EvidenceRecord]:
+    async def search(
+        self,
+        *,
+        request: EvidenceSearchRequest,
+        limit: int,
+    ) -> Sequence[EvidenceRecord]:
         """Return a bounded set of evidence visible to the connected user."""
+
+
+@dataclass(frozen=True, slots=True)
+class UnavailableEvidenceConnector:
+    """Represent a disconnected or unauthorized source without hiding coverage."""
+
+    source: EvidenceSource
+    provider: SourceProvider
+
+    async def search(
+        self,
+        *,
+        request: EvidenceSearchRequest,
+        limit: int,
+    ) -> Sequence[EvidenceRecord]:
+        del request, limit
+        raise SourceUnavailable(self.source, self.provider)
 
 
 class ConnectorConfigurationError(ValueError):

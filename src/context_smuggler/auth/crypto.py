@@ -1,4 +1,4 @@
-"""Authenticated encryption for refresh tokens."""
+"""Authenticated encryption for persisted OAuth tokens."""
 
 from __future__ import annotations
 
@@ -59,7 +59,7 @@ class TokenCipher:
                 self._associated_data(user_id, connection_id, encrypted.key_version),
             )
         except (InvalidTag, ValueError) as error:
-            raise TokenDecryptionError("Refresh token authentication failed") from error
+            raise TokenDecryptionError("OAuth token authentication failed") from error
         return plaintext.decode()
 
     @staticmethod

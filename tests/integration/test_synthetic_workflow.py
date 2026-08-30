@@ -73,7 +73,15 @@ def test_autonomous_cycle_runs_at_t_minus_45_and_is_idempotent() -> None:
     assert first.calendar_description.count(START_MARKER) == 1
     assert "mail.google.com" not in first.calendar_description
     assert "drive.google.com" not in first.calendar_description
-    assert {citation.source for citation in first.citations} == set(EvidenceSource)
+    assert {citation.source for citation in first.citations} == {
+        EvidenceSource.CALENDAR,
+        EvidenceSource.GMAIL,
+        EvidenceSource.DRIVE,
+    }
+    assert any(
+        citation.evidence_id == "drive_apollo_meet_transcript" for citation in first.citations
+    )
+    assert any("Leo committed" in claim.text for claim in first.output.commitments)
 
     replay = asyncio.run(demo.run_autonomous_cycle())
     assert replay is first

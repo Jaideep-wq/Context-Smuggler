@@ -1,0 +1,425 @@
+"""Read-only, bounded Gmail and Drive evidence connectors."""
+
+from __future__ import annotations
+
+import re
+from collections.abc import Awaitable, Callable, Mapping, Sequence
+from datetime import UTC, datetime
+from email.utils import parsedate_to_datetime
+from typing import Any
+from urllib.parse import parse_qs, quote, urlparse
+
+import httpx
+
+from context_smuggler.domain.connectors import (
+    EvidenceSearchRequest,
+    SourceProvider,
+    SourceUnavailable,
+)
+from context_smuggler.domain.models import EvidenceRecord, EvidenceSource
+
+GMAIL_API_ROOT = "https://gmail.googleapis.com/gmail/v1"
+DRIVE_API_ROOT = "https://www.googleapis.com/drive/v3"
+MAX_QUERY_COUNT = 4
+MAX_PAGES_PER_QUERY = 2
+MAX_PROVIDER_RESULTS = 20
+MAX_TRANSCRIPT_CANDIDATES = 5
+MAX_EXCERPT_INPUT_CHARS = 4000
+EMAIL_PATTERN = re.compile(r"^[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}$", re.IGNORECASE)
+DRIVE_ID_PATTERN = re.compile(r"^[A-Za-z0-9_-]{5,}$")
+GOOGLE_DOC_MIME = "application/vnd.google-apps.document"
+TEXT_MIME_TYPES = {"text/plain", "text/markdown", "text/csv"}
+
+
+def build_gmail_queries(request: EvidenceSearchRequest) -> tuple[str, ...]:
+    """Create a few escaped Gmail queries from trusted normalized signals."""
+
+    date_filter = f"after:{request.starts_after:%Y/%m/%d} before:{request.starts_before:%Y/%m/%d}"
+    quoted_terms = [f'"{term}"' for term in request.terms[:4] if term.isalnum()]
+    queries: list[str] = []
+    if quoted_terms:
+        queries.append(" ".join((date_filter, *quoted_terms)))
+    for attendee in request.attendees:
+        if not EMAIL_PATTERN.fullmatch(attendee):
+            continue
+        participant = f"{{from:{attendee} to:{attendee}}}"
+        queries.append(" ".join((date_filter, participant, *quoted_terms[:2])))
+        if len(queries) == MAX_QUERY_COUNT:
+            break
+    if not queries:
+        queries.append(date_filter)
+    return tuple(dict.fromkeys(queries))[:MAX_QUERY_COUNT]
+
+
+def build_drive_queries(request: EvidenceSearchRequest) -> tuple[str, ...]:
+    """Create bounded Drive queries, including a small Meet transcript pass."""
+
+    modified = request.starts_after.astimezone(UTC).isoformat().replace("+00:00", "Z")
+    base = f"trashed = false and modifiedTime >= '{modified}'"
+    terms = tuple(term for term in request.terms if term.isalnum())
+    transcript_query = (
+        f"{base} and mimeType = '{GOOGLE_DOC_MIME}' and "
+        "(name contains 'Transcript' or fullText contains 'transcript')"
+    )
+    generic_queries = [
+        f"{base} and (name contains '{term}' or fullText contains '{term}')" for term in terms[:2]
+    ]
+    return (transcript_query, *generic_queries) if terms else (base,)
+
+
+class GoogleGmailConnector:
+    source = EvidenceSource.GMAIL
+    provider = SourceProvider.GMAIL
+
+    def __init__(
+        self,
+        access_token: Callable[[], Awaitable[str]],
+        *,
+        transport: httpx.AsyncBaseTransport | None = None,
+    ) -> None:
+        self._access_token = access_token
+        self._transport = transport
+
+    async def search(
+        self,
+        *,
+        request: EvidenceSearchRequest,
+        limit: int,
+    ) -> Sequence[EvidenceRecord]:
+        capped_limit = min(max(limit, 0), MAX_PROVIDER_RESULTS)
+        if capped_limit == 0:
+            return ()
+        token = await self._access_token()
+        message_refs: list[dict[str, Any]] = []
+        seen: set[str] = set()
+        async with httpx.AsyncClient(transport=self._transport, timeout=10) as client:
+            for query_value in build_gmail_queries(request):
+                page_token: str | None = None
+                for _ in range(MAX_PAGES_PER_QUERY):
+                    params = {
+                        "q": query_value,
+                        "maxResults": str(capped_limit),
+                        "fields": "messages(id,threadId),nextPageToken",
+                    }
+                    if page_token is not None:
+                        params["pageToken"] = page_token
+                    payload = await _get_json(
+                        client,
+                        f"{GMAIL_API_ROOT}/users/me/messages",
+                        token=token,
+                        params=params,
+                        source=self.source,
+                        provider=self.provider,
+                    )
+                    for item in _list_of_mappings(payload.get("messages")):
+                        message_id = _string(item.get("id"))
+                        if message_id and message_id not in seen:
+                            seen.add(message_id)
+                            message_refs.append(item)
+                        if len(message_refs) == capped_limit:
+                            break
+                    if len(message_refs) == capped_limit:
+                        break
+                    page_token = _string(payload.get("nextPageToken")) or None
+                    if page_token is None:
+                        break
+                if len(message_refs) == capped_limit:
+                    break
+
+            records: list[EvidenceRecord] = []
+            for item in message_refs:
+                message_id = _string(item.get("id"))
+                payload = await _get_json(
+                    client,
+                    f"{GMAIL_API_ROOT}/users/me/messages/{quote(message_id, safe='')}",
+                    token=token,
+                    params={
+                        "format": "metadata",
+                        "metadataHeaders": ["Subject", "From", "To", "Date"],
+                        "fields": ("id,threadId,internalDate,snippet,labelIds,payload(headers)"),
+                    },
+                    source=self.source,
+                    provider=self.provider,
+                )
+                records.append(_gmail_record(payload, fallback=request.starts_after))
+            return tuple(records)
+
+
+class GoogleDriveConnector:
+    source = EvidenceSource.DRIVE
+    provider = SourceProvider.DRIVE
+
+    def __init__(
+        self,
+        access_token: Callable[[], Awaitable[str]],
+        *,
+        transport: httpx.AsyncBaseTransport | None = None,
+    ) -> None:
+        self._access_token = access_token
+        self._transport = transport
+
+    async def search(
+        self,
+        *,
+        request: EvidenceSearchRequest,
+        limit: int,
+    ) -> Sequence[EvidenceRecord]:
+        capped_limit = min(max(limit, 0), MAX_PROVIDER_RESULTS)
+        if capped_limit == 0:
+            return ()
+        token = await self._access_token()
+        files: list[dict[str, Any]] = []
+        seen: set[str] = set()
+        async with httpx.AsyncClient(transport=self._transport, timeout=10) as client:
+            for attachment in request.attachment_refs:
+                file_id = _drive_file_id(attachment)
+                if file_id is None or file_id in seen:
+                    continue
+                payload = await _get_json(
+                    client,
+                    f"{DRIVE_API_ROOT}/files/{quote(file_id, safe='')}",
+                    token=token,
+                    params={"fields": _drive_fields()},
+                    source=self.source,
+                    provider=self.provider,
+                )
+                payload["_direct_attachment"] = "true"
+                seen.add(file_id)
+                files.append(payload)
+                if len(files) == capped_limit:
+                    break
+
+            for query_value in build_drive_queries(request):
+                if len(files) == capped_limit:
+                    break
+                page_token: str | None = None
+                for _ in range(MAX_PAGES_PER_QUERY):
+                    transcript_query = "fullText contains 'transcript'" in query_value
+                    query_limit = (
+                        min(MAX_TRANSCRIPT_CANDIDATES, capped_limit - len(files))
+                        if transcript_query
+                        else capped_limit - len(files)
+                    )
+                    if query_limit <= 0:
+                        break
+                    params = {
+                        "q": query_value,
+                        "pageSize": str(query_limit),
+                        "orderBy": "modifiedTime desc",
+                        "fields": f"nextPageToken,files({_drive_fields()})",
+                    }
+                    if page_token is not None:
+                        params["pageToken"] = page_token
+                    payload = await _get_json(
+                        client,
+                        f"{DRIVE_API_ROOT}/files",
+                        token=token,
+                        params=params,
+                        source=self.source,
+                        provider=self.provider,
+                    )
+                    for item in _list_of_mappings(payload.get("files")):
+                        file_id = _string(item.get("id"))
+                        if file_id and file_id not in seen:
+                            if transcript_query:
+                                item["_meet_transcript_candidate"] = "true"
+                            seen.add(file_id)
+                            files.append(item)
+                        if len(files) == capped_limit:
+                            break
+                    if len(files) == capped_limit:
+                        break
+                    page_token = _string(payload.get("nextPageToken")) or None
+                    if page_token is None:
+                        break
+
+            records: list[EvidenceRecord] = []
+            for item in files:
+                excerpt = _string(item.get("description"))
+                if not excerpt:
+                    excerpt = await self._text_excerpt(client, token, item)
+                if item.get("_meet_transcript_candidate") == "true" and not _matches_event_signals(
+                    item, excerpt, request
+                ):
+                    continue
+                records.append(_drive_record(item, excerpt, fallback=request.starts_after))
+            return tuple(records)
+
+    async def _text_excerpt(
+        self,
+        client: httpx.AsyncClient,
+        token: str,
+        item: dict[str, Any],
+    ) -> str:
+        file_id = _string(item.get("id"))
+        mime_type = _string(item.get("mimeType"))
+        if mime_type == GOOGLE_DOC_MIME:
+            url = f"{DRIVE_API_ROOT}/files/{quote(file_id, safe='')}/export"
+            params = {"mimeType": "text/plain"}
+        elif mime_type in TEXT_MIME_TYPES:
+            url = f"{DRIVE_API_ROOT}/files/{quote(file_id, safe='')}"
+            params = {"alt": "media"}
+        else:
+            return ""
+        try:
+            response = await client.get(
+                url,
+                params=params,
+                headers={"Authorization": f"Bearer {token}", "Accept": "text/plain"},
+            )
+        except httpx.HTTPError:
+            return ""
+        if response.is_error:
+            return ""
+        return response.text[:MAX_EXCERPT_INPUT_CHARS]
+
+
+async def _get_json(
+    client: httpx.AsyncClient,
+    url: str,
+    *,
+    token: str,
+    params: Mapping[str, str | list[str]],
+    source: EvidenceSource,
+    provider: SourceProvider,
+) -> dict[str, Any]:
+    try:
+        response = await client.get(
+            url,
+            params=params,
+            headers={"Authorization": f"Bearer {token}", "Accept": "application/json"},
+        )
+    except httpx.HTTPError as error:
+        raise SourceUnavailable(source, provider) from error
+    if response.is_error:
+        raise SourceUnavailable(source, provider)
+    try:
+        payload = response.json()
+    except ValueError as error:
+        raise SourceUnavailable(source, provider) from error
+    if not isinstance(payload, dict):
+        raise SourceUnavailable(source, provider)
+    return payload
+
+
+def _gmail_record(payload: dict[str, Any], *, fallback: datetime) -> EvidenceRecord:
+    message_id = _string(payload.get("id"))
+    thread_id = _string(payload.get("threadId")) or message_id
+    headers = {
+        _string(item.get("name")).casefold(): _string(item.get("value"))
+        for item in _list_of_mappings(_mapping(payload.get("payload")).get("headers"))
+    }
+    subject = headers.get("subject") or "Gmail conversation"
+    participants = " ".join(value for key in ("from", "to") if (value := headers.get(key)))
+    snippet = _string(payload.get("snippet"))
+    excerpt = " ".join(value for value in (participants, snippet) if value)
+    internal_date = _string(payload.get("internalDate"))
+    occurred_at = fallback
+    if internal_date.isdigit():
+        occurred_at = datetime.fromtimestamp(int(internal_date) / 1000, tz=UTC)
+    elif date_header := headers.get("date"):
+        try:
+            occurred_at = parsedate_to_datetime(date_header).astimezone(UTC)
+        except (TypeError, ValueError, OverflowError):
+            occurred_at = fallback
+    return EvidenceRecord(
+        evidence_id=f"gmail_{message_id}",
+        source=EvidenceSource.GMAIL,
+        title=subject,
+        excerpt=excerpt,
+        occurred_at=occurred_at,
+        source_url=f"https://mail.google.com/mail/u/0/#all/{quote(thread_id, safe='')}",
+        revision=internal_date or None,
+        metadata={
+            "provider": SourceProvider.GMAIL.value,
+            "kind": "email_message",
+            "thread_id": thread_id,
+        },
+    )
+
+
+def _drive_record(
+    payload: dict[str, Any],
+    excerpt: str,
+    *,
+    fallback: datetime,
+) -> EvidenceRecord:
+    file_id = _string(payload.get("id"))
+    modified = _string(payload.get("modifiedTime"))
+    try:
+        occurred_at = datetime.fromisoformat(modified.replace("Z", "+00:00"))
+    except ValueError:
+        occurred_at = fallback
+    source_url = _string(payload.get("webViewLink"))
+    if not source_url.startswith("https://drive.google.com/"):
+        source_url = f"https://drive.google.com/open?id={quote(file_id, safe='')}"
+    meet_transcript = _is_meet_transcript(payload)
+    metadata = {
+        "provider": SourceProvider.DRIVE.value,
+        "kind": "meet_transcript" if meet_transcript else "drive_file",
+        "file_id": file_id,
+        "mime_type": _string(payload.get("mimeType")),
+    }
+    if meet_transcript:
+        metadata["artifact_type"] = "transcript"
+    if payload.get("_direct_attachment") == "true":
+        metadata["direct_attachment"] = "true"
+    return EvidenceRecord(
+        evidence_id=f"drive_{file_id}",
+        source=EvidenceSource.DRIVE,
+        title=_string(payload.get("name")) or "Drive file",
+        excerpt=excerpt or "Drive file metadata matched the meeting context.",
+        occurred_at=occurred_at,
+        source_url=source_url,
+        revision=_string(payload.get("version")) or modified or None,
+        metadata=metadata,
+    )
+
+
+def _is_meet_transcript(payload: dict[str, Any]) -> bool:
+    name = _string(payload.get("name")).casefold()
+    return _string(payload.get("mimeType")) == GOOGLE_DOC_MIME and "transcript" in name
+
+
+def _matches_event_signals(
+    payload: dict[str, Any],
+    excerpt: str,
+    request: EvidenceSearchRequest,
+) -> bool:
+    haystack = f"{_string(payload.get('name'))} {excerpt}".casefold()
+    return any(term in haystack for term in request.terms)
+
+
+def _drive_fields() -> str:
+    return "id,name,mimeType,modifiedTime,webViewLink,description,version,size"
+
+
+def _drive_file_id(reference: str) -> str | None:
+    if DRIVE_ID_PATTERN.fullmatch(reference):
+        return reference
+    parsed = urlparse(reference)
+    if parsed.hostname not in {"drive.google.com", "docs.google.com"}:
+        return None
+    query_id = parse_qs(parsed.query).get("id", [None])[0]
+    if isinstance(query_id, str) and DRIVE_ID_PATTERN.fullmatch(query_id):
+        return query_id
+    parts = [part for part in parsed.path.split("/") if part]
+    if "d" in parts:
+        index = parts.index("d") + 1
+        if index < len(parts) and DRIVE_ID_PATTERN.fullmatch(parts[index]):
+            return parts[index]
+    return None
+
+
+def _mapping(value: object) -> dict[str, Any]:
+    return value if isinstance(value, dict) else {}
+
+
+def _list_of_mappings(value: object) -> list[dict[str, Any]]:
+    if not isinstance(value, list):
+        return []
+    return [item for item in value if isinstance(item, dict)]
+
+
+def _string(value: object) -> str:
+    return value if isinstance(value, str) else ""

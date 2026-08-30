@@ -136,6 +136,7 @@ class FakeSynthesizer:
         rollout = evidence.get("gmail_rollout_decision")
         budget = evidence.get("gmail_budget_question")
         launch_brief = evidence.get("drive_launch_brief_v3")
+        meet_transcript = evidence.get("drive_apollo_meet_transcript")
         collaboration_update = evidence.get("slack_support_handoff")
 
         history_claims = (
@@ -163,17 +164,31 @@ class FakeSynthesizer:
                 )
                 if collaboration_update
                 else None,
+                _claim(
+                    "The previous Meet transcript records Leo's support-coverage commitment.",
+                    meet_transcript,
+                )
+                if meet_transcript
+                else None,
             )
             if claim is not None
         )
-        commitments = (
-            (
+        commitments = tuple(
+            claim
+            for claim in (
                 _claim(
                     "Confirm support coverage before launch readiness is signed off.", launch_brief
-                ),
+                )
+                if launch_brief
+                else None,
+                _claim(
+                    "Leo committed to confirm launch-day support coverage before this review.",
+                    meet_transcript,
+                )
+                if meet_transcript
+                else None,
             )
-            if launch_brief
-            else ()
+            if claim is not None
         )
         if budget is not None:
             talking_point = _claim(
@@ -222,7 +237,9 @@ class FakeSynthesizer:
             talking_points=(talking_point,),
             uncertainties=(),
             source_coverage=tuple(
-                source for source in EvidenceSource if source not in retrieval.missing_sources
+                source
+                for source in EvidenceSource
+                if any(item.source is source for item in retrieval.evidence)
             ),
             short_summary=short_summary,
             short_summary_evidence_ids=(current.evidence_id,),

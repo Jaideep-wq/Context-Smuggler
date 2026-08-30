@@ -14,6 +14,7 @@ from context_smuggler.auth.models import OAuthError, ReauthorizationRequired
 from context_smuggler.auth.oauth import (
     AUTHORIZATION_ENDPOINT,
     CALENDAR_READ_SCOPE,
+    CONTEXT_SCOPES,
     ID_TOKEN_CLOCK_SKEW_SECONDS,
     GoogleIdTokenVerifier,
     GoogleOAuthClient,
@@ -94,6 +95,27 @@ def test_oauth_authorization_request_uses_offline_incremental_pkce_and_nonce() -
     assert query["nonce"] == [request.nonce]
     assert CALENDAR_READ_SCOPE in query["scope"][0].split()
     assert "openid" in query["scope"][0].split()
+
+
+def test_context_permissions_are_requested_only_during_incremental_consent() -> None:
+    client = GoogleOAuthClient(
+        client_id="client-id",
+        client_secret="client-secret",
+        verifier=FakeVerifier(),
+    )
+
+    initial = parse_qs(urlparse(client.begin(redirect_uri="http://test/callback").url).query)
+    context = parse_qs(
+        urlparse(
+            client.begin(
+                redirect_uri="http://test/callback",
+                additional_scopes=CONTEXT_SCOPES,
+            ).url
+        ).query
+    )
+
+    assert not set(CONTEXT_SCOPES).intersection(initial["scope"][0].split())
+    assert set(CONTEXT_SCOPES).issubset(context["scope"][0].split())
 
 
 def test_oauth_exchange_verifies_identity_and_never_persists_access_token() -> None:

@@ -21,6 +21,7 @@ from context_smuggler.services.retrieval import (
     RetrievalDiagnostics,
     RetrievalResult,
     evidence_fingerprint,
+    merge_retrieval_results,
 )
 
 LOW_SIGNAL_TITLES = {"", "block", "busy", "calendar event", "hold", "meeting"}
@@ -70,14 +71,50 @@ def build_calendar_retrieval(
     result = RetrievalResult(
         evidence=evidence,
         missing_sources=unavailable_sources,
-        fingerprint=evidence_fingerprint(event, evidence, unavailable_sources),
+        fingerprint=evidence_fingerprint(
+            event,
+            evidence,
+            unavailable_sources,
+            searched_sources,
+        ),
         diagnostics=RetrievalDiagnostics(
             candidate_count=len(evidence),
             retained_count=len(evidence),
             duplicate_count=0,
             counts_by_source=counts,
         ),
+        searched_sources=searched_sources,
     )
+    return CalendarRetrieval(
+        result=result,
+        searched_sources=searched_sources,
+        outcome=outcome,
+        deterministic_uncertainties=_status_uncertainties(event, outcome),
+    )
+
+
+def build_connected_retrieval(
+    event: CalendarEvent,
+    history: tuple[CalendarEvent, ...],
+    external: RetrievalResult,
+) -> CalendarRetrieval:
+    """Combine Calendar history with independently bounded connected sources."""
+
+    calendar = build_calendar_retrieval(
+        event,
+        history,
+        searched_sources=(EvidenceSource.CALENDAR,),
+        unavailable_sources=(),
+    )
+    result = merge_retrieval_results(event, calendar.result, external)
+    external_context = bool(external.evidence)
+    if calendar.outcome is ContextOutcome.FOUND or external_context:
+        outcome = ContextOutcome.FOUND
+    elif result.missing_sources:
+        outcome = ContextOutcome.PARTIAL
+    else:
+        outcome = ContextOutcome.NO_CONTEXT
+    searched_sources = result.searched_sources
     return CalendarRetrieval(
         result=result,
         searched_sources=searched_sources,

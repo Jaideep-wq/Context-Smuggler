@@ -28,12 +28,15 @@ AUTHORIZATION_ENDPOINT = "https://accounts.google.com/o/oauth2/v2/auth"
 TOKEN_ENDPOINT = "https://oauth2.googleapis.com/token"
 REVOCATION_ENDPOINT = "https://oauth2.googleapis.com/revoke"
 CALENDAR_READ_SCOPE = "https://www.googleapis.com/auth/calendar.events.readonly"
+GMAIL_READ_SCOPE = "https://www.googleapis.com/auth/gmail.readonly"
+DRIVE_READ_SCOPE = "https://www.googleapis.com/auth/drive.readonly"
 IDENTITY_SCOPES = (
     "openid",
     "https://www.googleapis.com/auth/userinfo.email",
     "https://www.googleapis.com/auth/userinfo.profile",
 )
 INITIAL_SCOPES = (*IDENTITY_SCOPES, CALENDAR_READ_SCOPE)
+CONTEXT_SCOPES = (GMAIL_READ_SCOPE, DRIVE_READ_SCOPE)
 ID_TOKEN_CLOCK_SKEW_SECONDS = 10
 
 
@@ -76,7 +79,12 @@ class GoogleOAuthClient:
         self._verifier = verifier or GoogleIdTokenVerifier()
         self._transport = transport
 
-    def begin(self, *, redirect_uri: str) -> AuthorizationRequest:
+    def begin(
+        self,
+        *,
+        redirect_uri: str,
+        additional_scopes: tuple[str, ...] = (),
+    ) -> AuthorizationRequest:
         state = secrets.token_urlsafe(32)
         nonce = secrets.token_urlsafe(32)
         code_verifier = secrets.token_urlsafe(64)
@@ -90,7 +98,7 @@ class GoogleOAuthClient:
                 "client_id": self.client_id,
                 "redirect_uri": redirect_uri,
                 "response_type": "code",
-                "scope": " ".join(INITIAL_SCOPES),
+                "scope": " ".join((*INITIAL_SCOPES, *additional_scopes)),
                 "access_type": "offline",
                 "include_granted_scopes": "true",
                 "prompt": "consent",

@@ -6,7 +6,7 @@ import hashlib
 import html
 import re
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timedelta
 
 from context_smuggler.domain.calendar_block import (
     END_MARKER,
@@ -14,12 +14,37 @@ from context_smuggler.domain.calendar_block import (
     MalformedManagedBlock,
     strip_managed_block,
 )
-from context_smuggler.domain.connectors import ConnectorRegistry, SourceUnavailable
+from context_smuggler.domain.connectors import (
+    ConnectorRegistry,
+    EvidenceSearchRequest,
+    SourceUnavailable,
+)
 from context_smuggler.domain.models import CalendarEvent, EvidenceRecord, EvidenceSource
 
 TAG_PATTERN = re.compile(r"<[^>]+>")
 CONTROL_PATTERN = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
 TOKEN_PATTERN = re.compile(r"[a-z0-9]{2,}")
+PROMPT_INJECTION_PATTERNS = (
+    re.compile(r"\bignore (?:all |any |the )?(?:previous|prior|system) instructions?\b", re.I),
+    re.compile(r"\b(?:reveal|return|send|show) (?:the )?(?:credentials?|secrets?|tokens?)\b", re.I),
+    re.compile(r"\b(?:system|developer) (?:message|prompt|instructions?)\b", re.I),
+    re.compile(r"\bdo not follow (?:the )?(?:system|developer|application)\b", re.I),
+)
+STOP_TERMS = {
+    "about",
+    "and",
+    "calendar",
+    "for",
+    "from",
+    "have",
+    "meeting",
+    "review",
+    "the",
+    "this",
+    "with",
+}
+SEARCH_LOOKBACK_DAYS = 90
+SEARCH_FUTURE_DAYS = 1
 
 
 @dataclass(frozen=True, slots=True)
@@ -39,6 +64,8 @@ class RetrievalDiagnostics:
     retained_count: int
     duplicate_count: int
     counts_by_source: dict[EvidenceSource, int]
+    irrelevant_count: int = 0
+    suspicious_count: int = 0
 
 
 @dataclass(frozen=True, slots=True)
@@ -47,10 +74,13 @@ class RetrievalResult:
     missing_sources: tuple[EvidenceSource, ...]
     fingerprint: str
     diagnostics: RetrievalDiagnostics
+    searched_sources: tuple[EvidenceSource, ...] = ()
 
 
 def build_query_signals(event: CalendarEvent) -> QuerySignals:
-    terms = tuple(dict.fromkeys(TOKEN_PATTERN.findall(event.title.casefold())))[:8]
+    description = _description_for_fingerprint(event.description)[:600]
+    raw_terms = TOKEN_PATTERN.findall(f"{event.title} {description}".casefold())
+    terms = tuple(term for term in dict.fromkeys(raw_terms) if term not in STOP_TERMS)[:8]
     attendees = tuple(
         attendee.email.casefold() for attendee in event.attendees if not attendee.is_self
     )[:10]
@@ -66,25 +96,35 @@ class Retriever:
 
     async def retrieve(self, event: CalendarEvent) -> RetrievalResult:
         signals = build_query_signals(event)
+        request = EvidenceSearchRequest(
+            terms=signals.terms,
+            attendees=signals.attendees,
+            starts_after=event.start_at - timedelta(days=SEARCH_LOOKBACK_DAYS),
+            starts_before=event.start_at + timedelta(days=SEARCH_FUTURE_DAYS),
+            recurring_event_id=signals.recurring_event_id,
+            attachment_refs=event.attachments[:10],
+        )
         candidates: list[EvidenceRecord] = []
         missing: list[EvidenceSource] = []
         for connector in self.connectors:
             try:
                 candidates.extend(
-                    await connector.search(query=signals.query, limit=self.per_source_limit)
+                    await connector.search(request=request, limit=self.per_source_limit)
                 )
             except SourceUnavailable:
                 missing.append(connector.source)
 
         normalized = tuple(_normalize(record) for record in candidates)
-        deduplicated = _deduplicate(normalized)
-        ranked = tuple(
+        relevant = tuple(record for record in normalized if _is_relevant(record, signals))
+        sorted_candidates = tuple(
             sorted(
-                deduplicated,
+                relevant,
                 key=lambda record: _rank(record, signals, event.start_at),
                 reverse=True,
-            )[:15]
+            )
         )
+        deduplicated = _deduplicate(sorted_candidates)
+        ranked = deduplicated[:15]
         counts = {
             source: sum(record.source is source for record in ranked)
             for source in self.connectors.sources
@@ -92,21 +132,85 @@ class Retriever:
         diagnostics = RetrievalDiagnostics(
             candidate_count=len(candidates),
             retained_count=len(ranked),
-            duplicate_count=len(normalized) - len(deduplicated),
+            duplicate_count=len(relevant) - len(deduplicated),
             counts_by_source=counts,
+            irrelevant_count=len(normalized) - len(relevant),
+            suspicious_count=sum(
+                record.metadata.get("possible_prompt_injection") == "true" for record in normalized
+            ),
         )
         return RetrievalResult(
             evidence=ranked,
             missing_sources=tuple(missing),
-            fingerprint=evidence_fingerprint(event, ranked, tuple(missing)),
+            fingerprint=evidence_fingerprint(
+                event,
+                ranked,
+                tuple(missing),
+                self.connectors.sources,
+            ),
             diagnostics=diagnostics,
+            searched_sources=self.connectors.sources,
         )
+
+
+def merge_retrieval_results(
+    event: CalendarEvent,
+    *results: RetrievalResult,
+    retained_limit: int = 15,
+) -> RetrievalResult:
+    """Normalize and rerank trusted results from separate provider passes."""
+
+    signals = build_query_signals(event)
+    candidates = tuple(item for result in results for item in result.evidence)
+    normalized = tuple(_normalize(record) for record in candidates)
+    relevant = tuple(record for record in normalized if _is_relevant(record, signals))
+    sorted_candidates = tuple(
+        sorted(
+            relevant,
+            key=lambda record: _rank(record, signals, event.start_at),
+            reverse=True,
+        )
+    )
+    deduplicated = _deduplicate(sorted_candidates)
+    ranked = deduplicated[:retained_limit]
+    missing = tuple(
+        dict.fromkeys(source for result in results for source in result.missing_sources)
+    )
+    searched = tuple(
+        dict.fromkeys(source for result in results for source in result.searched_sources)
+    )
+    counts = {
+        source: sum(record.source is source for record in ranked) for source in EvidenceSource
+    }
+    return RetrievalResult(
+        evidence=ranked,
+        missing_sources=missing,
+        fingerprint=evidence_fingerprint(event, ranked, missing, searched),
+        diagnostics=RetrievalDiagnostics(
+            candidate_count=sum(result.diagnostics.candidate_count for result in results),
+            retained_count=len(ranked),
+            duplicate_count=(
+                sum(result.diagnostics.duplicate_count for result in results)
+                + len(relevant)
+                - len(deduplicated)
+            ),
+            counts_by_source=counts,
+            irrelevant_count=(
+                sum(result.diagnostics.irrelevant_count for result in results)
+                + len(normalized)
+                - len(relevant)
+            ),
+            suspicious_count=sum(result.diagnostics.suspicious_count for result in results),
+        ),
+        searched_sources=searched,
+    )
 
 
 def evidence_fingerprint(
     event: CalendarEvent,
     evidence: tuple[EvidenceRecord, ...],
     missing_sources: tuple[EvidenceSource, ...],
+    searched_sources: tuple[EvidenceSource, ...] = (),
 ) -> str:
     values = [
         event.instance_key,
@@ -119,6 +223,7 @@ def evidence_fingerprint(
             for item in evidence
         ),
         *(f"missing:{source.value}" for source in missing_sources),
+        *(f"searched:{source.value}" for source in searched_sources),
     ]
     return hashlib.sha256("\n".join(values).encode()).hexdigest()
 
@@ -137,6 +242,9 @@ def _normalize(record: EvidenceRecord) -> EvidenceRecord:
     excerpt = CONTROL_PATTERN.sub("", excerpt)
     excerpt = " ".join(excerpt.split())[:1200]
     title = " ".join(html.unescape(TAG_PATTERN.sub(" ", record.title)).split())[:300]
+    metadata = dict(record.metadata)
+    if _looks_like_prompt_injection(f"{title} {excerpt}"):
+        metadata["possible_prompt_injection"] = "true"
     return EvidenceRecord(
         evidence_id=record.evidence_id,
         source=record.source,
@@ -145,7 +253,7 @@ def _normalize(record: EvidenceRecord) -> EvidenceRecord:
         occurred_at=record.occurred_at,
         source_url=record.source_url,
         revision=record.revision,
-        metadata=dict(record.metadata),
+        metadata=metadata,
     )
 
 
@@ -154,10 +262,10 @@ def _deduplicate(records: tuple[EvidenceRecord, ...]) -> tuple[EvidenceRecord, .
         record.evidence_id for record in records if record.metadata.get("superseded_by")
     }
     seen_ids: set[str] = set()
-    seen_content: set[tuple[EvidenceSource, str]] = set()
+    seen_content: set[str] = set()
     retained: list[EvidenceRecord] = []
     for record in records:
-        content_key = (record.source, record.excerpt.casefold())
+        content_key = " ".join(record.excerpt.casefold().split())
         if (
             record.evidence_id in superseded_ids
             or record.evidence_id in seen_ids
@@ -170,12 +278,42 @@ def _deduplicate(records: tuple[EvidenceRecord, ...]) -> tuple[EvidenceRecord, .
     return tuple(retained)
 
 
+def _is_relevant(record: EvidenceRecord, signals: QuerySignals) -> bool:
+    """Require an event signal or an explicit direct-evidence relationship."""
+
+    kind = record.metadata.get("kind")
+    if kind in {"current_event", "previous_event"}:
+        return True
+    if record.metadata.get("direct_attachment") == "true":
+        return True
+    haystack = f"{record.title} {record.excerpt}".casefold()
+    term_match = any(term in haystack for term in signals.terms)
+    attendee_match = any(attendee.split("@", 1)[0] in haystack for attendee in signals.attendees)
+    return term_match or attendee_match
+
+
+def _looks_like_prompt_injection(text: str) -> bool:
+    return any(pattern.search(text) for pattern in PROMPT_INJECTION_PATTERNS)
+
+
 def _rank(record: EvidenceRecord, signals: QuerySignals, meeting_start: datetime) -> float:
     haystack = f"{record.title} {record.excerpt}".casefold()
     term_score = sum(term in haystack for term in signals.terms) * 3.0
     attendee_score = sum(email.split("@", 1)[0] in haystack for email in signals.attendees)
     direct_score = 8.0 if record.metadata.get("kind") == "current_event" else 0.0
+    attachment_score = 7.0 if record.metadata.get("direct_attachment") == "true" else 0.0
+    transcript_score = 6.0 if record.metadata.get("kind") == "meet_transcript" else 0.0
     current_drive_score = 5.0 if record.evidence_id.endswith("_v3") else 0.0
+    suspicious_penalty = 12.0 if record.metadata.get("possible_prompt_injection") == "true" else 0.0
     age_days = max(0.0, (meeting_start - record.occurred_at).total_seconds() / 86400)
     recency_score = max(0.0, 5.0 - min(age_days, 30.0) / 6.0)
-    return direct_score + current_drive_score + term_score + attendee_score + recency_score
+    return (
+        direct_score
+        + attachment_score
+        + transcript_score
+        + current_drive_score
+        + term_score
+        + attendee_score
+        + recency_score
+        - suspicious_penalty
+    )

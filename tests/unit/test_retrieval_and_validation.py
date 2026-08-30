@@ -1,4 +1,6 @@
 import asyncio
+from dataclasses import replace
+from datetime import timedelta
 
 import pytest
 
@@ -6,14 +8,47 @@ from context_smuggler.agent.schemas import Claim, MeetingBriefOutput
 from context_smuggler.agent.synthesis import FakeSynthesizer
 from context_smuggler.composition import build_providers
 from context_smuggler.config import Settings
-from context_smuggler.domain.models import Confidence, EvidenceSource
-from context_smuggler.mock_workspace.connectors import build_synthetic_connector_registry
+from context_smuggler.domain.connectors import (
+    ConnectorRegistry,
+    EvidenceSearchRequest,
+    SourceProvider,
+)
+from context_smuggler.domain.models import Confidence, EvidenceRecord, EvidenceSource
+from context_smuggler.mock_workspace.connectors import (
+    SyntheticEvidenceConnector,
+    build_synthetic_connector_registry,
+)
 from context_smuggler.mock_workspace.scenario import SyntheticWorkspace
-from context_smuggler.services.retrieval import RetrievalResult, Retriever
+from context_smuggler.services.retrieval import (
+    RetrievalResult,
+    Retriever,
+    build_query_signals,
+)
 from context_smuggler.services.validation import (
     BriefingValidationError,
     validate_briefing,
 )
+
+
+class StaticConnector:
+    def __init__(
+        self,
+        source: EvidenceSource,
+        provider: SourceProvider,
+        records: tuple[EvidenceRecord, ...],
+    ) -> None:
+        self.source = source
+        self.provider = provider
+        self.records = records
+
+    async def search(
+        self,
+        *,
+        request: EvidenceSearchRequest,
+        limit: int,
+    ) -> tuple[EvidenceRecord, ...]:
+        del request
+        return self.records[:limit]
 
 
 async def retrieval_fixture() -> tuple[SyntheticWorkspace, RetrievalResult, MeetingBriefOutput]:
@@ -31,14 +66,89 @@ async def retrieval_fixture() -> tuple[SyntheticWorkspace, RetrievalResult, Meet
     return workspace, result, output
 
 
+def test_query_signals_use_title_description_and_non_self_attendees() -> None:
+    workspace = SyntheticWorkspace.load(
+        build_providers(Settings.model_validate({"MOCK_MODE": True})).manifest_path
+    )
+    event = replace(
+        workspace.event,
+        title="Baseframe launch review",
+        description="Review support handoff and release readiness.",
+    )
+
+    signals = build_query_signals(event)
+
+    assert signals.terms[:2] == ("baseframe", "launch")
+    assert "support" in signals.terms
+    assert "handoff" in signals.terms
+    assert "meeting" not in signals.terms
+    assert all("@" in attendee for attendee in signals.attendees)
+
+
 def test_retrieval_deduplicates_old_revision_and_ranks_current_evidence() -> None:
     _, result, _ = asyncio.run(retrieval_fixture())
     ids = [item.evidence_id for item in result.evidence]
 
     assert "drive_launch_brief_v3" in ids
+    assert "drive_apollo_meet_transcript" in ids
     assert "drive_launch_brief_v2" not in ids
+    assert "slack_unrelated_prompt_injection" not in ids
     assert ids[0] == "cal_current_event"
     assert result.diagnostics.duplicate_count == 1
+    assert result.diagnostics.irrelevant_count == 0
+    assert result.diagnostics.suspicious_count == 0
+
+
+def test_cross_source_exact_duplicate_keeps_the_best_ranked_permitted_record() -> None:
+    workspace = SyntheticWorkspace.load(
+        build_providers(Settings.model_validate({"MOCK_MODE": True})).manifest_path
+    )
+    duplicate_text = "Apollo launch support handoff is confirmed."
+    gmail = EvidenceRecord(
+        evidence_id="gmail_duplicate",
+        source=EvidenceSource.GMAIL,
+        title="Apollo launch update",
+        excerpt=duplicate_text,
+        occurred_at=workspace.event.start_at - timedelta(days=5),
+        source_url="https://mail.google.com/mail/u/0/#all/duplicate",
+    )
+    slack = EvidenceRecord(
+        evidence_id="slack_duplicate",
+        source=EvidenceSource.COLLABORATION,
+        title="Apollo launch update",
+        excerpt=duplicate_text,
+        occurred_at=workspace.event.start_at - timedelta(hours=2),
+        source_url="https://synthetic-workspace.slack.com/archives/C1/p1",
+        metadata={"provider": "slack"},
+    )
+    unrelated = EvidenceRecord(
+        evidence_id="drive_unrelated",
+        source=EvidenceSource.DRIVE,
+        title="Catering menu",
+        excerpt="Lunch selections for an unrelated social event.",
+        occurred_at=workspace.event.start_at - timedelta(hours=1),
+        source_url="https://drive.google.com/open?id=unrelated",
+    )
+    registry = ConnectorRegistry(
+        (
+            StaticConnector(EvidenceSource.GMAIL, SourceProvider.GMAIL, (gmail,)),
+            StaticConnector(EvidenceSource.DRIVE, SourceProvider.DRIVE, (unrelated,)),
+            StaticConnector(
+                EvidenceSource.COLLABORATION,
+                SourceProvider.SLACK,
+                (slack,),
+            ),
+        )
+    )
+
+    result = asyncio.run(Retriever(registry).retrieve(workspace.event))
+    ids = {item.evidence_id for item in result.evidence}
+
+    assert "slack_duplicate" in ids
+    assert "gmail_duplicate" not in ids
+    assert "drive_unrelated" not in ids
+    assert result.diagnostics.duplicate_count == 1
+    assert result.diagnostics.irrelevant_count == 1
 
 
 def test_partial_source_failure_is_visible_and_excluded() -> None:
@@ -59,9 +169,18 @@ def test_collaboration_source_failure_is_visible_and_excluded() -> None:
         build_providers(Settings.model_validate({"MOCK_MODE": True})).manifest_path
     )
     workspace.set_source_failure(EvidenceSource.COLLABORATION, True)
-    result = asyncio.run(
-        Retriever(build_synthetic_connector_registry(workspace)).retrieve(workspace.event)
+    core = build_synthetic_connector_registry(workspace)
+    registry = ConnectorRegistry(
+        (
+            *core.connectors,
+            SyntheticEvidenceConnector(
+                workspace,
+                EvidenceSource.COLLABORATION,
+                SourceProvider.SLACK,
+            ),
+        )
     )
+    result = asyncio.run(Retriever(registry).retrieve(workspace.event))
 
     assert result.missing_sources == (EvidenceSource.COLLABORATION,)
     assert all(item.source is not EvidenceSource.COLLABORATION for item in result.evidence)

@@ -42,6 +42,12 @@ def _event_revision(event: CalendarEvent) -> str:
     return hashlib.sha256("\n".join(values).encode()).hexdigest()
 
 
+def _audit_event_ref(owner_id: str, instance_key: str) -> str:
+    """Return an opaque audit identifier instead of a provider event ID."""
+
+    return "audit_evt_" + hashlib.sha256(f"{owner_id}|{instance_key}".encode()).hexdigest()[:16]
+
+
 class BriefingWorkflow:
     def __init__(
         self,
@@ -109,7 +115,7 @@ class BriefingWorkflow:
                             occurred_at=now,
                             action="event_rescheduled",
                             job_id=stored.job_id,
-                            event_id=event.event_id,
+                            event_id=_audit_event_ref(self.owner_id, event.instance_key),
                         )
                     )
                 continue
@@ -118,7 +124,7 @@ class BriefingWorkflow:
                     occurred_at=now,
                     action="event_discovered",
                     job_id=stored.job_id,
-                    event_id=event.event_id,
+                    event_id=_audit_event_ref(self.owner_id, event.instance_key),
                     reason_code=decision.reason.value,
                 )
             )
@@ -170,7 +176,7 @@ class BriefingWorkflow:
                         occurred_at=self.clock.now(),
                         action="refresh_no_change",
                         job_id=job.job_id,
-                        event_id=event.event_id,
+                        event_id=_audit_event_ref(self.owner_id, event.instance_key),
                     )
                 )
                 return previous
@@ -193,7 +199,10 @@ class BriefingWorkflow:
                         occurred_at=self.clock.now(),
                         action="status_changed_during_synthesis",
                         job_id=job.job_id,
-                        event_id=latest_after_synthesis.event_id,
+                        event_id=_audit_event_ref(
+                            self.owner_id,
+                            latest_after_synthesis.instance_key,
+                        ),
                         reason_code=latest_after_synthesis_decision.reason.value,
                     )
                 )
@@ -225,7 +234,7 @@ class BriefingWorkflow:
                         occurred_at=self.clock.now(),
                         action="event_ineligible_before_publish",
                         job_id=job.job_id,
-                        event_id=latest_event.event_id,
+                        event_id=_audit_event_ref(self.owner_id, latest_event.instance_key),
                         reason_code=latest_decision.reason.value,
                     )
                 )
@@ -238,7 +247,7 @@ class BriefingWorkflow:
                         occurred_at=self.clock.now(),
                         action="calendar_publication_suppressed",
                         job_id=job.job_id,
-                        event_id=latest_event.event_id,
+                        event_id=_audit_event_ref(self.owner_id, latest_event.instance_key),
                         reason_code=latest_decision.reason.value,
                     )
                 )
@@ -291,7 +300,7 @@ class BriefingWorkflow:
                     occurred_at=self.clock.now(),
                     action="job_failed",
                     job_id=job.job_id,
-                    event_id=event.event_id,
+                    event_id=_audit_event_ref(self.owner_id, event.instance_key),
                     reason_code=job.error_code,
                 )
             )
@@ -314,7 +323,7 @@ class BriefingWorkflow:
                 AuditEntry(
                     occurred_at=self.clock.now(),
                     action="refresh_no_change",
-                    event_id=event.event_id,
+                    event_id=_audit_event_ref(self.owner_id, event.instance_key),
                 )
             )
             return current
@@ -386,12 +395,14 @@ class BriefingWorkflow:
                 occurred_at=self.clock.now(),
                 action="briefing_ready",
                 job_id=job.job_id,
-                event_id=job.event_id,
+                event_id=_audit_event_ref(self.owner_id, job.event_instance_key),
                 reason_code=job.state.value,
                 counts={
                     "candidates": retrieval.diagnostics.candidate_count,
                     "retained": retrieval.diagnostics.retained_count,
                     "duplicates": retrieval.diagnostics.duplicate_count,
+                    "irrelevant": retrieval.diagnostics.irrelevant_count,
+                    "suspicious": retrieval.diagnostics.suspicious_count,
                     "citations": len(record.citations),
                     "removed_claims": removed_claim_count,
                 },

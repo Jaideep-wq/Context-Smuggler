@@ -289,6 +289,9 @@ def _evidence_from_item(item: dict[str, Any], source: EvidenceSource) -> Evidenc
             "provider",
             "channel_id",
             "message_ts",
+            "kind",
+            "mime_type",
+            "artifact_type",
         }
     }
     return EvidenceRecord(
