@@ -299,10 +299,25 @@ def _is_relevant(record: EvidenceRecord, signals: QuerySignals) -> bool:
         return True
     if record.metadata.get("direct_attachment") == "true":
         return True
-    haystack = f"{record.title} {record.excerpt}".casefold()
-    term_match = any(term in haystack for term in signals.terms)
-    attendee_match = any(attendee.split("@", 1)[0] in haystack for attendee in signals.attendees)
+    haystack_tokens = tuple(TOKEN_PATTERN.findall(f"{record.title} {record.excerpt}".casefold()))
+    term_match = any(_contains_token_sequence(haystack_tokens, (term,)) for term in signals.terms)
+    attendee_match = any(
+        _contains_token_sequence(
+            haystack_tokens,
+            tuple(TOKEN_PATTERN.findall(attendee.split("@", 1)[0])),
+        )
+        for attendee in signals.attendees
+    )
     return term_match or attendee_match
+
+
+def _contains_token_sequence(haystack: tuple[str, ...], needle: tuple[str, ...]) -> bool:
+    if not needle or len(needle) > len(haystack):
+        return False
+    width = len(needle)
+    return any(
+        haystack[index : index + width] == needle for index in range(len(haystack) - width + 1)
+    )
 
 
 def _looks_like_prompt_injection(text: str) -> bool:
@@ -310,9 +325,17 @@ def _looks_like_prompt_injection(text: str) -> bool:
 
 
 def _rank(record: EvidenceRecord, signals: QuerySignals, meeting_start: datetime) -> float:
-    haystack = f"{record.title} {record.excerpt}".casefold()
-    term_score = sum(term in haystack for term in signals.terms) * 3.0
-    attendee_score = sum(email.split("@", 1)[0] in haystack for email in signals.attendees)
+    haystack_tokens = tuple(TOKEN_PATTERN.findall(f"{record.title} {record.excerpt}".casefold()))
+    term_score = (
+        sum(_contains_token_sequence(haystack_tokens, (term,)) for term in signals.terms) * 3.0
+    )
+    attendee_score = sum(
+        _contains_token_sequence(
+            haystack_tokens,
+            tuple(TOKEN_PATTERN.findall(email.split("@", 1)[0])),
+        )
+        for email in signals.attendees
+    )
     direct_score = 8.0 if record.metadata.get("kind") == "current_event" else 0.0
     attachment_score = 7.0 if record.metadata.get("direct_attachment") == "true" else 0.0
     transcript_score = 6.0 if record.metadata.get("kind") == "meet_transcript" else 0.0

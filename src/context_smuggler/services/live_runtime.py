@@ -182,7 +182,6 @@ class LiveRuntime:
         existing = (
             self.repository.connection(existing_user.user_id) if existing_user is not None else None
         )
-        previous_scopes = existing.granted_scopes if existing is not None else ()
         allowed_scopes = set((*INITIAL_SCOPES, *CONTEXT_SCOPES))
         verified_callback_scopes = tuple(
             scope for scope in callback_scopes if scope in allowed_scopes
@@ -190,7 +189,6 @@ class LiveRuntime:
         granted_scopes = tuple(
             dict.fromkeys(
                 (
-                    *previous_scopes,
                     *result.tokens.granted_scopes,
                     *verified_callback_scopes,
                 )
@@ -205,6 +203,11 @@ class LiveRuntime:
             name for scope, name in required_scopes.items() if scope not in granted_scopes
         ]
         if missing_permissions:
+            if existing_user is not None:
+                self.repository.mark_reauthorization_required(
+                    existing_user.user_id,
+                    "missing_workspace_scopes",
+                )
             raise OAuthError(
                 "Google did not grant required read access for " + ", ".join(missing_permissions)
             )

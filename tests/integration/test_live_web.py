@@ -724,6 +724,32 @@ def test_callback_scopes_are_preserved_when_token_response_omits_them() -> None:
     assert "Drive connected" in page.text
 
 
+def test_reconnection_does_not_retain_scopes_missing_from_the_current_grant() -> None:
+    async def exercise() -> Response:
+        application, oauth = build_live_test_app()
+        transport = ASGITransport(app=application)
+        async with AsyncClient(transport=transport, base_url="http://test") as client:
+            first = await connect(client, code="owner")
+            assert first.status_code == 303
+            oauth.omit_granted_scopes = True
+            started = await client.get("/auth/google/start", follow_redirects=False)
+            state = parse_qs(urlparse(started.headers["location"]).query)["state"][0]
+            return await client.get(
+                "/auth/google/callback",
+                params={
+                    "state": state,
+                    "code": "owner",
+                    "scope": " ".join(("openid", CALENDAR_READ_SCOPE, GMAIL_READ_SCOPE)),
+                },
+                follow_redirects=False,
+            )
+
+    response = asyncio.run(exercise())
+
+    assert response.status_code == 400
+    assert "Drive" in response.text
+
+
 def test_connected_gmail_and_drive_evidence_reaches_the_live_briefing_record() -> None:
     gmail_record = EvidenceRecord(
         evidence_id="gmail_live_decision",

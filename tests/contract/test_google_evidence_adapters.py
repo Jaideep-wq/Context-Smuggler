@@ -120,6 +120,8 @@ def test_drive_prioritizes_attachment_then_normalizes_search_and_export() -> Non
     def handler(request: httpx.Request) -> httpx.Response:
         observed.append(request)
         path = request.url.path
+        if path.endswith("/files/attached123") and request.url.params.get("alt") == "media":
+            return httpx.Response(200, text="Attached checklist body confirms owner sign-off.")
         if path.endswith("/files/attached123"):
             return httpx.Response(
                 200,
@@ -159,13 +161,40 @@ def test_drive_prioritizes_attachment_then_normalizes_search_and_export() -> Non
     evidence = asyncio.run(connector.search(request=search_request(), limit=2))
 
     assert [item.evidence_id for item in evidence] == ["drive_attached123", "drive_doc12345"]
-    assert evidence[0].excerpt == "Directly attached readiness checklist."
+    assert evidence[0].excerpt.startswith("Attached checklist body confirms owner sign-off.")
+    assert "File description: Directly attached readiness checklist." in evidence[0].excerpt
     assert "Phased rollout approved" in evidence[1].excerpt
     assert all(item.source is EvidenceSource.DRIVE for item in evidence)
     assert all(item.metadata["provider"] == "drive" for item in evidence)
     list_request = next(item for item in observed if item.url.path.endswith("/files"))
     assert "trashed = false" in list_request.url.params["q"]
     assert list_request.url.params["orderBy"] == "modifiedTime desc"
+
+
+def test_drive_export_failure_marks_the_source_unavailable() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        path = request.url.path
+        if path.endswith("/files/attached123") and request.url.params.get("alt") == "media":
+            raise httpx.ReadTimeout("synthetic export timeout", request=request)
+        if path.endswith("/files/attached123"):
+            return httpx.Response(
+                200,
+                json={
+                    "id": "attached123",
+                    "name": "Attached launch checklist",
+                    "mimeType": "text/plain",
+                    "modifiedTime": "2026-08-27T10:00:00Z",
+                    "webViewLink": "https://drive.google.com/open?id=attached123",
+                },
+            )
+        raise AssertionError(f"Unexpected request: {request.url}")
+
+    connector = GoogleDriveConnector(access_token, transport=httpx.MockTransport(handler))
+
+    with pytest.raises(SourceUnavailable) as captured:
+        asyncio.run(connector.search(request=search_request(), limit=1))
+    assert captured.value.source is EvidenceSource.DRIVE
+    assert captured.value.reason == "ReadTimeout"
 
 
 def test_drive_discovers_only_event_relevant_meet_transcripts() -> None:

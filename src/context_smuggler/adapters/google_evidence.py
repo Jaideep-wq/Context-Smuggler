@@ -240,9 +240,8 @@ class GoogleDriveConnector:
 
             records: list[EvidenceRecord] = []
             for item in files:
-                excerpt = _string(item.get("description"))
-                if not excerpt:
-                    excerpt = await self._text_excerpt(client, token, item)
+                body = await self._text_excerpt(client, token, item)
+                excerpt = _combine_drive_excerpt(body, _string(item.get("description")))
                 if item.get("_meet_transcript_candidate") == "true" and not _matches_event_signals(
                     item, excerpt, request
                 ):
@@ -272,11 +271,33 @@ class GoogleDriveConnector:
                 params=params,
                 headers={"Authorization": f"Bearer {token}", "Accept": "text/plain"},
             )
-        except httpx.HTTPError:
-            return ""
+        except httpx.HTTPError as error:
+            raise SourceUnavailable(
+                self.source,
+                self.provider,
+                reason=type(error).__name__,
+            ) from error
         if response.is_error:
-            return ""
+            raise SourceUnavailable(
+                self.source,
+                self.provider,
+                status_code=response.status_code,
+                reason=_provider_error_reason(response),
+            )
         return response.text[:MAX_EXCERPT_INPUT_CHARS]
+
+
+def _combine_drive_excerpt(body: str, description: str) -> str:
+    """Prefer file content while retaining a distinct metadata description."""
+
+    normalized_body = body.strip()
+    normalized_description = description.strip()
+    if not normalized_description or normalized_description in normalized_body:
+        return normalized_body[:MAX_EXCERPT_INPUT_CHARS]
+    if not normalized_body:
+        return normalized_description[:MAX_EXCERPT_INPUT_CHARS]
+    combined = f"{normalized_body}\n\nFile description: {normalized_description}"
+    return combined[:MAX_EXCERPT_INPUT_CHARS]
 
 
 async def _get_json(

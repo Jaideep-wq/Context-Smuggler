@@ -153,6 +153,46 @@ def test_cross_source_exact_duplicate_keeps_the_best_ranked_permitted_record() -
     assert result.diagnostics.irrelevant_count == 1
 
 
+def test_relevance_matches_complete_tokens_not_substrings() -> None:
+    workspace = SyntheticWorkspace.load(
+        build_providers(Settings.model_validate({"MOCK_MODE": True})).manifest_path
+    )
+    candidate = replace(
+        workspace.event,
+        title="AI",
+        description="",
+        attendees=(replace(workspace.event.attendees[1], email="ann@example.test"),),
+    )
+    false_positive = EvidenceRecord(
+        evidence_id="gmail_false_substrings",
+        source=EvidenceSource.GMAIL,
+        title="Email announcement",
+        excerpt="Routine newsletter delivery.",
+        occurred_at=workspace.event.start_at - timedelta(days=1),
+        source_url="https://mail.google.com/mail/u/0/#all/false-positive",
+    )
+    exact_match = replace(
+        false_positive,
+        evidence_id="gmail_exact_tokens",
+        title="AI update for Ann",
+        source_url="https://mail.google.com/mail/u/0/#all/exact-match",
+    )
+    registry = ConnectorRegistry(
+        (
+            StaticConnector(
+                EvidenceSource.GMAIL,
+                SourceProvider.GMAIL,
+                (false_positive, exact_match),
+            ),
+        )
+    )
+
+    result = asyncio.run(Retriever(registry).retrieve(candidate))
+
+    assert [record.evidence_id for record in result.evidence] == ["gmail_exact_tokens"]
+    assert result.diagnostics.irrelevant_count == 1
+
+
 def test_partial_source_failure_is_visible_and_excluded() -> None:
     workspace = SyntheticWorkspace.load(
         build_providers(Settings.model_validate({"MOCK_MODE": True})).manifest_path
