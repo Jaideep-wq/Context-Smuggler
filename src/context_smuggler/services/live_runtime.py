@@ -42,7 +42,7 @@ from context_smuggler.domain.connectors import (
     UnavailableEvidenceConnector,
 )
 from context_smuggler.domain.eligibility import EligibilityDecision, classify_event
-from context_smuggler.domain.models import CalendarEvent, EvidenceSource
+from context_smuggler.domain.models import CalendarEvent, EvidenceRecord, EvidenceSource
 from context_smuggler.domain.ports import CalendarGateway
 from context_smuggler.domain.records import BriefingRecord, PublicationStatus
 from context_smuggler.mock_workspace.repository import InMemoryRepository
@@ -100,6 +100,8 @@ class LiveEventView:
     history: tuple[CalendarEvent, ...] = ()
     briefing: BriefingRecord | None = None
     context_outcome: ContextOutcome | None = None
+    briefing_is_stale: bool = False
+    refresh_missing_sources: tuple[EvidenceSource, ...] = ()
 
 
 class LiveRuntime:
@@ -293,8 +295,15 @@ class LiveRuntime:
             raise LiveSourceUnavailable("Google Calendar is temporarily unavailable") from error
         briefing: BriefingRecord | None = None
         context_outcome: ContextOutcome | None = None
+        briefing_is_stale = False
+        refresh_missing_sources: tuple[EvidenceSource, ...] = ()
         if eligibility.eligible:
-            briefing, context_outcome = await self._generate_briefing(
+            (
+                briefing,
+                context_outcome,
+                briefing_is_stale,
+                refresh_missing_sources,
+            ) = await self._generate_briefing(
                 user_id,
                 event,
                 history,
@@ -308,6 +317,8 @@ class LiveRuntime:
             history=history,
             briefing=briefing,
             context_outcome=context_outcome,
+            briefing_is_stale=briefing_is_stale,
+            refresh_missing_sources=refresh_missing_sources,
         )
         owner_events = self._events_by_owner[user_id]
         owner_events.pop(event_ref, None)
@@ -345,13 +356,25 @@ class LiveRuntime:
         user_id: str,
         event: CalendarEvent,
         history: tuple[CalendarEvent, ...],
-    ) -> tuple[BriefingRecord, ContextOutcome]:
+    ) -> tuple[
+        BriefingRecord,
+        ContextOutcome,
+        bool,
+        tuple[EvidenceSource, ...],
+    ]:
         external = await Retriever(self._context_registry(user_id)).retrieve(event)
         retrieval = build_connected_retrieval(event, history, external)
         owner_event_key = f"{user_id}|{event.instance_key}"
         current = self.briefing_repository.current_briefing(owner_event_key)
         if current is not None and current.source_fingerprint == retrieval.result.fingerprint:
-            return current, retrieval.outcome
+            return current, retrieval.outcome, False, ()
+        if (
+            current is not None
+            and not current.missing_sources
+            and retrieval.result.missing_sources
+            and _briefing_event_evidence_matches(current, retrieval.result.evidence)
+        ):
+            return current, ContextOutcome.PARTIAL, True, retrieval.result.missing_sources
         version = self.briefing_repository.next_version(owner_event_key)
         job_seed = f"{owner_event_key}|{retrieval.result.fingerprint}|{version}"
         job_id = "live_job_" + hashlib.sha256(job_seed.encode()).hexdigest()[:16]
@@ -384,7 +407,7 @@ class LiveRuntime:
             calendar_description=event.description,
         )
         self.briefing_repository.save_briefing(record)
-        return record, retrieval.outcome
+        return record, retrieval.outcome, False, ()
 
     def connection_status(self, user_id: str) -> ConnectionStatus | None:
         connection = self.repository.connection(user_id)
@@ -502,3 +525,28 @@ class LiveRuntime:
     def _event_ref(user_id: str, instance_key: str) -> str:
         value = f"{user_id}|{instance_key}"
         return "event_" + hashlib.sha256(value.encode()).hexdigest()[:24]
+
+
+def _briefing_event_evidence_matches(
+    briefing: BriefingRecord,
+    latest_evidence: tuple[EvidenceRecord, ...],
+) -> bool:
+    previous = next(
+        (item for item in briefing.evidence if item.metadata.get("kind") == "current_event"),
+        None,
+    )
+    latest = next(
+        (item for item in latest_evidence if item.metadata.get("kind") == "current_event"),
+        None,
+    )
+    if previous is None or latest is None:
+        return False
+    return (
+        previous.title,
+        previous.excerpt,
+        previous.revision,
+    ) == (
+        latest.title,
+        latest.excerpt,
+        latest.revision,
+    )

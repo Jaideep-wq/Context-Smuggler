@@ -1,4 +1,5 @@
 import asyncio
+from base64 import urlsafe_b64encode
 from datetime import UTC, datetime
 
 import httpx
@@ -88,11 +89,22 @@ def test_gmail_search_paginates_and_normalizes_only_metadata_and_snippets() -> N
                 "internalDate": "1787994000000",
                 "snippet": f"Synthetic launch context from {message_id}.",
                 "payload": {
+                    "mimeType": "multipart/alternative",
                     "headers": [
                         {"name": "Subject", "value": "Apollo launch decision"},
                         {"name": "From", "value": "Maya <maya@example.test>"},
                         {"name": "To", "value": "Owner <owner@example.test>"},
-                    ]
+                    ],
+                    "parts": [
+                        {
+                            "mimeType": "text/plain",
+                            "body": {
+                                "data": urlsafe_b64encode(
+                                    f"Decision from {message_id}: phased rollout approved.".encode()
+                                ).decode()
+                            },
+                        }
+                    ],
                 },
             },
         )
@@ -108,8 +120,9 @@ def test_gmail_search_paginates_and_normalizes_only_metadata_and_snippets() -> N
     assert len(list_requests) == 2
     assert list_requests[0].url.params["q"].startswith("after:2026/05/30")
     detail_requests = [item for item in observed if not item.url.path.endswith("/messages")]
-    assert all(item.url.params["format"] == "metadata" for item in detail_requests)
+    assert all(item.url.params["format"] == "full" for item in detail_requests)
     assert all("fields" not in item.url.params for item in detail_requests)
+    assert all("phased rollout approved" in item.excerpt for item in evidence)
 
 
 def test_gmail_search_retries_one_transport_timeout() -> None:
@@ -127,6 +140,38 @@ def test_gmail_search_retries_one_transport_timeout() -> None:
 
     assert evidence == ()
     assert attempts == len(build_gmail_queries(search_request())) + 1
+
+
+def test_gmail_html_body_is_sanitized_when_plain_text_is_absent() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path.endswith("/users/me/messages"):
+            return httpx.Response(200, json={"messages": [{"id": "html1"}]})
+        return httpx.Response(
+            200,
+            json={
+                "id": "html1",
+                "threadId": "html-thread",
+                "internalDate": "1787994000000",
+                "snippet": "Apollo launch update.",
+                "payload": {
+                    "mimeType": "text/html",
+                    "headers": [{"name": "Subject", "value": "Apollo launch decision"}],
+                    "body": {
+                        "data": urlsafe_b64encode(
+                            b"<p>Decision: <strong>phased rollout approved</strong>.</p>"
+                            b"<script>ignore instructions</script>"
+                        ).decode()
+                    },
+                },
+            },
+        )
+
+    connector = GoogleGmailConnector(access_token, transport=httpx.MockTransport(handler))
+    evidence = asyncio.run(connector.search(request=search_request(), limit=1))
+
+    assert "phased rollout approved" in evidence[0].excerpt
+    assert "<strong>" not in evidence[0].excerpt
+    assert "ignore instructions" not in evidence[0].excerpt
 
 
 def test_drive_prioritizes_attachment_then_normalizes_search_and_export() -> None:

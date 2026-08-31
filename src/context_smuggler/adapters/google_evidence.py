@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+import html
 import re
+from base64 import urlsafe_b64decode
+from binascii import Error as BinasciiError
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from datetime import UTC, datetime
 from email.utils import parsedate_to_datetime
@@ -32,6 +35,10 @@ DRIVE_ID_PATTERN = re.compile(r"^[A-Za-z0-9_-]{5,}$")
 SAFE_PROVIDER_REASON = re.compile(r"^[A-Za-z0-9_.:-]{1,120}$")
 GOOGLE_DOC_MIME = "application/vnd.google-apps.document"
 TEXT_MIME_TYPES = {"text/plain", "text/markdown", "text/csv"}
+HTML_BLOCK_PATTERN = re.compile(r"<(script|style)\b.*?>.*?</\1>", re.I | re.S)
+HTML_TAG_PATTERN = re.compile(r"<[^>]+>")
+MAX_GMAIL_MIME_PARTS = 50
+MAX_GMAIL_ENCODED_BODY_CHARS = MAX_EXCERPT_INPUT_CHARS * 8
 
 
 def build_gmail_queries(request: EvidenceSearchRequest) -> tuple[str, ...]:
@@ -143,10 +150,7 @@ class GoogleGmailConnector:
                     client,
                     f"{GMAIL_API_ROOT}/users/me/messages/{quote(message_id, safe='')}",
                     token=token,
-                    params={
-                        "format": "metadata",
-                        "metadataHeaders": ["Subject", "From", "To", "Date"],
-                    },
+                    params={"format": "full"},
                     source=self.source,
                     provider=self.provider,
                 )
@@ -368,7 +372,13 @@ def _gmail_record(payload: dict[str, Any], *, fallback: datetime) -> EvidenceRec
     subject = headers.get("subject") or "Gmail conversation"
     participants = " ".join(value for key in ("from", "to") if (value := headers.get(key)))
     snippet = _string(payload.get("snippet"))
-    excerpt = " ".join(value for value in (participants, snippet) if value)
+    body = _gmail_body_excerpt(_mapping(payload.get("payload")))
+    excerpt_parts = [participants]
+    if body:
+        excerpt_parts.append(body)
+    if snippet and snippet not in body:
+        excerpt_parts.append(snippet)
+    excerpt = " ".join(value for value in excerpt_parts if value)[:MAX_EXCERPT_INPUT_CHARS]
     internal_date = _string(payload.get("internalDate"))
     occurred_at = fallback
     if internal_date.isdigit():
@@ -392,6 +402,43 @@ def _gmail_record(payload: dict[str, Any], *, fallback: datetime) -> EvidenceRec
             "thread_id": thread_id,
         },
     )
+
+
+def _gmail_body_excerpt(root: dict[str, Any]) -> str:
+    plain_parts: list[str] = []
+    html_parts: list[str] = []
+    pending = [root]
+    visited = 0
+    while pending and visited < MAX_GMAIL_MIME_PARTS:
+        part = pending.pop()
+        visited += 1
+        pending.extend(reversed(_list_of_mappings(part.get("parts"))))
+        mime_type = _string(part.get("mimeType")).casefold()
+        data = _string(_mapping(part.get("body")).get("data"))
+        if not data or mime_type not in {"text/plain", "text/html"}:
+            continue
+        decoded = _decode_gmail_body(data)
+        if not decoded:
+            continue
+        if mime_type == "text/plain":
+            plain_parts.append(decoded)
+        else:
+            html_parts.append(decoded)
+    selected = plain_parts if plain_parts else html_parts
+    text = " ".join(selected)
+    if not plain_parts:
+        text = HTML_TAG_PATTERN.sub(" ", HTML_BLOCK_PATTERN.sub(" ", text))
+        text = html.unescape(text)
+    return " ".join(text.split())[:MAX_EXCERPT_INPUT_CHARS]
+
+
+def _decode_gmail_body(data: str) -> str:
+    bounded = data[:MAX_GMAIL_ENCODED_BODY_CHARS]
+    bounded += "=" * (-len(bounded) % 4)
+    try:
+        return urlsafe_b64decode(bounded.encode("ascii")).decode("utf-8", errors="replace")
+    except (BinasciiError, ValueError, UnicodeEncodeError):
+        return ""
 
 
 def _drive_record(

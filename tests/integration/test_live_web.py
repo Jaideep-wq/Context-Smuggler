@@ -823,6 +823,60 @@ def test_transient_context_token_failure_degrades_only_that_source() -> None:
     assert "gmail_unreachable" not in {item.evidence_id for item in briefing.evidence}
 
 
+def test_transient_refresh_keeps_last_complete_briefing_visible_as_stale() -> None:
+    gmail_record = EvidenceRecord(
+        evidence_id="gmail_complete",
+        source=EvidenceSource.GMAIL,
+        title="Apollo launch email",
+        excerpt="The phased rollout remains approved.",
+        occurred_at=NOW - timedelta(days=2),
+        source_url="https://mail.google.com/mail/u/0/#all/complete",
+    )
+    drive_record = EvidenceRecord(
+        evidence_id="drive_complete",
+        source=EvidenceSource.DRIVE,
+        title="Apollo launch brief",
+        excerpt="The support handoff remains open.",
+        occurred_at=NOW - timedelta(days=1),
+        source_url="https://drive.google.com/open?id=complete",
+    )
+
+    async def exercise() -> tuple[Response, Response, LiveRuntime]:
+        application, oauth = build_live_test_app(
+            gmail_factory=lambda token: RefreshingEvidenceConnector(
+                token,
+                EvidenceSource.GMAIL,
+                SourceProvider.GMAIL,
+                gmail_record,
+            ),
+            drive_factory=lambda token: RefreshingEvidenceConnector(
+                token,
+                EvidenceSource.DRIVE,
+                SourceProvider.DRIVE,
+                drive_record,
+            ),
+        )
+        transport = ASGITransport(app=application)
+        async with AsyncClient(transport=transport, base_url="http://test") as client:
+            callback = await connect(client, code="owner")
+            app_page = await client.get(callback.headers["location"])
+            event_ref = event_ref_for(app_page, "Apollo Launch Review")
+            complete_page = await client.get(f"/app/events/{event_ref}")
+            oauth.transient_failure_calls.add(oauth.refresh_calls + 3)
+            stale_page = await client.get(f"/app/events/{event_ref}")
+        return complete_page, stale_page, cast(LiveRuntime, application.state.runtime)
+
+    complete_page, stale_page, runtime = asyncio.run(exercise())
+    briefings = tuple(runtime.briefing_repository.briefings_by_id.values())
+
+    assert complete_page.status_code == 200
+    assert stale_page.status_code == 200
+    assert "Showing the last complete briefing" in stale_page.text
+    assert "Gmail" in stale_page.text
+    assert len(briefings) == 1
+    assert briefings[0].missing_sources == ()
+
+
 def test_live_pages_send_browser_security_headers() -> None:
     async def exercise() -> Response:
         application, _ = build_live_test_app()
