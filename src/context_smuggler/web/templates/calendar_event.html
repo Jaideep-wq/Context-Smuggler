@@ -11,7 +11,7 @@
         <span class="confidence {{ claim.confidence.value }}">{{ claim.confidence.value }} confidence</span>
         {% for evidence_id in claim.evidence_ids %}
         {% set citation = citation_lookup[evidence_id] %}
-        <a class="citation" href="{{ citation.source_url }}" target="_blank" rel="noopener noreferrer">{{ citation.source.value|title }} · {{ citation.title }}</a>
+        <a class="citation" href="{{ citation.source_url }}" target="_blank" rel="noopener noreferrer">{{ citation.provider|title }} · {{ citation.title }}</a>
         {% endfor %}
       </div>
     </li>
@@ -50,7 +50,9 @@
 </section>
 
 {% if view.briefing %}
-  {% if view.briefing.missing_sources %}
+  {% if view.briefing_is_stale %}
+  <aside class="notice warning"><strong>Showing the last complete briefing.</strong> The latest refresh could not search {{ view.refresh_missing_sources|map(attribute="value")|join(", ")|title }}, so this briefing may be out of date.</aside>
+  {% elif view.briefing.missing_sources %}
   <aside class="notice warning"><strong>Some sources are unavailable or not connected.</strong> {{ view.briefing.missing_sources|map(attribute="value")|join(", ")|title }} were not searched, so this is not labeled “no context.”</aside>
   {% endif %}
   {% if view.context_outcome and view.context_outcome.value == "no_context_found" %}

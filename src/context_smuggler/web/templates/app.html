@@ -3,9 +3,9 @@
 {% block content %}
 <section class="hero">
   <div>
-    <p class="eyebrow">Phase 3 · read-only Calendar</p>
+    <p class="eyebrow">Phase 4 · connected context</p>
     <h1>Your real Calendar events, privately prepared.</h1>
-    <p class="hero-copy">Connect the dedicated synthetic Google test account. Context Smuggler reads upcoming event details and prepares meetings, solo reminders, cancelled events, and declined events; it does not change Calendar in this phase.</p>
+    <p class="hero-copy">Connect the dedicated synthetic Google test account once. Context Smuggler reads upcoming events and searches bounded Gmail and Drive context for owner-private briefings.</p>
   </div>
   <div class="hero-state">
     <span class="pulse"></span>
@@ -16,10 +16,10 @@
 {% if not user %}
 <section class="card connection-card">
   <p class="eyebrow">Google authorization</p>
-  <h2>Connect Calendar</h2>
-  <p>Use only the synthetic hackathon account. Consent requests identity plus read-only Calendar event access and offline access so later autonomous checks can run.</p>
+  <h2>Connect Google Workspace</h2>
+  <p>Use only the synthetic hackathon account. One consent flow requests identity plus read-only Calendar, Gmail, and Drive access and offline access so later autonomous checks can run.</p>
   <a class="button primary" href="/auth/google/start">Continue with Google</a>
-  <p class="fine-print">No Gmail, Drive, Calendar write, send, or calendar-management permission is requested here.</p>
+  <p class="fine-print">Context Smuggler cannot send email, edit files, or modify Calendar during the current read-only phase.</p>
 </section>
 {% else %}
   {% if reconnect_required %}
@@ -49,6 +49,25 @@
         <button class="button ghost" type="submit">Disconnect</button>
       </form>
     </div>
+  </section>
+
+  <section class="card connection-card">
+    <p class="eyebrow">Context sources</p>
+    <h2>Google Workspace connection</h2>
+    <p>Searches are event-specific and store only bounded evidence excerpts.</p>
+    <div class="inline-controls">
+      {% if context_sources.get("gmail") %}
+      <span class="badge badge-ready">Gmail connected</span>
+      {% else %}
+      <a class="button secondary" href="/auth/google/start">Reconnect Gmail access</a>
+      {% endif %}
+      {% if context_sources.get("drive") %}
+      <span class="badge badge-ready">Drive connected</span>
+      {% else %}
+      <a class="button secondary" href="/auth/google/start">Reconnect Drive access</a>
+      {% endif %}
+    </div>
+    <p class="fine-print">Both sources use read-only Google scopes and are intended for the synthetic hackathon account during development. Context Smuggler cannot send email or edit files.</p>
   </section>
 
   {% if not calendar_unavailable %}

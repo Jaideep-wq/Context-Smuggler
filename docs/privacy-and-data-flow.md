@@ -21,13 +21,18 @@ The private web page may contain detailed history, evidence excerpts, citations,
 
 - Store provider identifiers, timestamps, revisions, bounded excerpts, briefing versions, and audit reason codes only when needed.
 - Do not mirror full mailboxes, Drive files, raw prompts/responses, credentials, or model hidden reasoning.
-- Encrypt refresh tokens and keep application secrets outside the repository in Secret Manager.
+- Encrypt Google refresh tokens; keep application secrets outside the repository in Secret Manager. Any future third-party connector token must use the same owner-bound encryption controls.
 - Use configured retention and support disconnect and deletion paths before live-account release.
 
 ## Logs and public artifacts
 
 Logs must not contain names, email addresses, titles, query text, source excerpts, URLs, briefing text, cookies, OAuth codes, or tokens. Public screenshots, videos, fixtures, and evaluation data use only the fictional synthetic workspace.
 
+Workflow audit records use owner-bound opaque event references rather than provider event IDs.
+Failures record only the exception class as a stable error code; exception messages and provider
+response bodies are never copied into the audit trail. Retrieval diagnostics contain counts and
+normalized source statuses only.
+
 ## Prompt-injection boundary
 
-Calendar, Gmail, Drive, attachments, and optional Notion content are untrusted evidence. The model cannot write Calendar data, alter state, fetch arbitrary URLs, or access credentials. Only deterministic application code can validate and publish an output.
+Calendar, Gmail, Drive, and attachments are untrusted evidence. Future Slack or Notion content must use the same boundary. The model cannot write Calendar data, alter state, fetch arbitrary URLs, or access credentials. Only deterministic application code can validate and publish an output.

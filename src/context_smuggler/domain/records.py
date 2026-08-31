@@ -54,6 +54,7 @@ class BriefingJob:
 class Citation:
     evidence_id: str
     source: EvidenceSource
+    provider: str
     title: str
     source_url: str
     occurred_at: datetime

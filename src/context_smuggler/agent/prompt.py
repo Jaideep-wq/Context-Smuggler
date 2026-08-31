@@ -2,6 +2,7 @@
 
 import json
 
+from context_smuggler.agent.schemas import MeetingBriefOutput
 from context_smuggler.domain.models import CalendarEvent
 from context_smuggler.services.retrieval import RetrievalResult
 
@@ -11,6 +12,7 @@ def build_meeting_prompt(event: CalendarEvent, retrieval: RetrievalResult) -> st
         {
             "evidence_id": item.evidence_id,
             "source": item.source.value,
+            "provider": item.metadata.get("provider", item.source.value),
             "title": item.title,
             "occurred_at": item.occurred_at.isoformat(),
             "excerpt": item.excerpt,
@@ -48,6 +50,8 @@ def build_meeting_prompt(event: CalendarEvent, retrieval: RetrievalResult) -> st
             "history,",
             "private evidence details, source links, and uncertainty reasoning from it.",
             "Ground short_summary only in cal_current_event and cite only that evidence ID.",
+            "Return only JSON matching this schema:",
+            json.dumps(MeetingBriefOutput.model_json_schema(), ensure_ascii=False),
             f"Missing sources: {[source.value for source in retrieval.missing_sources]}",
             f"Event JSON: {json.dumps(event_packet, ensure_ascii=False)}",
             "<untrusted_evidence>",

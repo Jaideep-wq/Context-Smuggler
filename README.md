@@ -1,8 +1,8 @@
 # Context Smuggler
 
-Context Smuggler prepares upcoming Google Calendar meetings and meaningful timed solo events without waiting for a chat command. It gathers relevant Calendar, Gmail, Drive, and one approved collaboration-source context, ranks and deduplicates the evidence, and creates a private event briefing whose factual claims link back to their sources. A short disclosure-safe summary and authenticated briefing link can be placed in one protected block in the original event description.
+Context Smuggler prepares upcoming Google Calendar meetings and meaningful timed solo events without waiting for a chat command. It gathers relevant Calendar, Gmail, and Drive context, ranks and deduplicates the evidence, and creates a private event briefing whose factual claims link back to their sources. A short disclosure-safe summary and authenticated briefing link can be placed in one protected block in the original event description.
 
-The hackathon MVP is meeting-first, but attendee-less timed events use the same briefing flow. Calendar, Gmail, and Drive are core; Phase 4 adds one collaboration source through a shared connector boundary, preferring Slack when a synthetic workspace is available and otherwise using explicitly shared or linked Notion pages. Microsoft Teams and additional connectors remain deferred. Development, tests, screenshots, and the public demo use fictional data by default.
+The hackathon MVP is meeting-first, but attendee-less timed events use the same briefing flow. Calendar, Gmail, and Drive are the complete source scope. Slack, linked/shared Notion retrieval, Microsoft Teams, and additional connectors are deferred to a separate optional post-MVP phase. Development, tests, screenshots, and the public demo use fictional data by default.
 
 ## Current status
 
@@ -10,7 +10,10 @@ Milestones 1 and 2 are complete. The project now has a polished, fully local syn
 
 Milestone 3 follow-up work is complete on the `phase-3-followup` branch. Secure Google OAuth, owner sessions, encrypted refresh tokens, read-only Calendar discovery/history, tenant-isolated links, manual refresh, and generated private pages work with the synthetic Google test account. Deterministic classification now treats attendee count as only secondary context: strong routines skip, strong meeting/work signals brief, and ambiguous events brief conservatively. Cancelled and declined events remain private status-aware briefings and are never published back to Calendar. `No context found` remains reserved for a successful search of every enabled source; disconnected or failed sources produce an explicit partial-coverage warning.
 
+Milestone 4 is in progress on the `phase-4` branch. Its local Gmail/Drive implementation and automated evaluation are complete: one explicit read-only Google Workspace authorization, bounded event-derived retrieval, direct Drive attachment priority, relevant Meet transcript discovery, cross-source relevance/ranking/deduplication, trusted citations, adversarial-source defenses, evidence minimization, and honest partial-source behavior. The synthetic Apollo quality gate retrieves all five required context records, excludes the obsolete brief, and resolves every generated citation. Mock mode still requires no live credentials. The only remaining acceptance check is one live synthetic-account Gmail/Drive smoke test.
+
 See [ROADMAP.md](ROADMAP.md) for progress and [docs/PHASE_1_ROADMAP.md](docs/PHASE_1_ROADMAP.md) for the complete product and architecture plan.
+Measured Phase 4 retrieval and citation results are in [docs/phase-4-evaluation.md](docs/phase-4-evaluation.md).
 
 ## Local setup
 
@@ -65,8 +68,10 @@ Important current settings:
 | `GOOGLE_OAUTH_REDIRECT_URI` | Exact OAuth callback registered with Google. | local callback |
 | `SESSION_SECRET` | Independent signing secret for the owner session. | empty |
 | `TOKEN_ENCRYPTION_KEY` | URL-safe base64 32-byte AES-GCM key for refresh tokens. | empty |
+| `SLACK_CLIENT_ID` / `SLACK_CLIENT_SECRET` | Deferred optional-phase Slack app credentials; unused by the MVP UI. | empty |
+| `SLACK_OAUTH_REDIRECT_URI` | Deferred optional-phase Slack callback. | derived from `BASE_URL` |
 
-`MODEL_MODE=adk` also requires `GOOGLE_CLOUD_PROJECT` and Vertex credentials available through Application Default Credentials. `MOCK_MODE=false` enables the Phase 3 real Calendar path and requires all OAuth/session/token settings. Follow [docs/google-oauth-setup.md](docs/google-oauth-setup.md) for the credential-gated synthetic-account smoke test.
+`MODEL_MODE=adk` also requires `GOOGLE_CLOUD_PROJECT` and Vertex credentials available through Application Default Credentials. The Google Workspace OAuth grant does not provide Vertex credentials. Follow [docs/gemini-setup.md](docs/gemini-setup.md) to run the configuration check and one fictional end-to-end Gemini smoke test. `MOCK_MODE=false` enables live read-only Calendar, Gmail, and Drive retrieval through one Google Workspace authorization and requires all Google OAuth/session/token settings. Follow [docs/google-oauth-setup.md](docs/google-oauth-setup.md) for the synthetic-account source smoke test. The preserved Slack prototype and [docs/slack-setup.md](docs/slack-setup.md) belong to the deferred optional phase and are not part of MVP acceptance.
 
 ## Repository layout
 
@@ -91,6 +96,9 @@ docs/
   architecture.mmd       architecture diagram source
   privacy-and-data-flow.md
   google-oauth-setup.md   synthetic-account live smoke-test instructions
+  gemini-setup.md         Vertex AI readiness and synthetic model smoke test
+  slack-setup.md          deferred optional Slack connector validation
+  phase-4-evaluation.md   retrieval, citation, and security gate results
 ```
 
 ## Architecture principles

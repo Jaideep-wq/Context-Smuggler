@@ -68,3 +68,21 @@ def test_oauth_redirect_defaults_to_the_application_callback() -> None:
     settings = settings_from({"BASE_URL": "http://localhost:8080"})
 
     assert settings.oauth_redirect_uri == "http://localhost:8080/auth/google/callback"
+
+
+def test_slack_credentials_must_be_configured_as_a_pair() -> None:
+    with pytest.raises(ValidationError, match="SLACK_CLIENT_ID and SLACK_CLIENT_SECRET"):
+        settings_from({"SLACK_CLIENT_ID": "client-only"})
+
+
+def test_slack_redirect_defaults_to_the_application_callback() -> None:
+    settings = settings_from(
+        {
+            "BASE_URL": "https://context.example",
+            "SLACK_CLIENT_ID": "slack-client",
+            "SLACK_CLIENT_SECRET": "slack-secret",
+        }
+    )
+
+    assert settings.slack_configured is True
+    assert settings.slack_redirect_uri == "https://context.example/auth/slack/callback"

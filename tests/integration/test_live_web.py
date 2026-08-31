@@ -1,7 +1,7 @@
 import asyncio
 import re
 from collections.abc import Awaitable, Callable
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from typing import cast
 from urllib.parse import parse_qs, urlparse
@@ -19,12 +19,24 @@ from context_smuggler.auth.models import (
     OAuthTokens,
     ReauthorizationRequired,
 )
-from context_smuggler.auth.oauth import CALENDAR_READ_SCOPE
+from context_smuggler.auth.oauth import (
+    CALENDAR_READ_SCOPE,
+    CONTEXT_SCOPES,
+    DRIVE_READ_SCOPE,
+    GMAIL_READ_SCOPE,
+)
 from context_smuggler.composition import build_providers
 from context_smuggler.config import Settings
+from context_smuggler.domain.connectors import (
+    EvidenceConnector,
+    EvidenceSearchRequest,
+    SourceProvider,
+)
 from context_smuggler.domain.models import (
     CalendarEvent,
     EventStatus,
+    EvidenceRecord,
+    EvidenceSource,
     ResponseStatus,
 )
 from context_smuggler.domain.ports import CalendarGateway
@@ -70,11 +82,21 @@ class FakeOAuth:
         self.revoked = False
         self.unavailable = False
         self.omit_refresh_token = False
+        self.omit_granted_scopes = False
         self.revocations: list[str] = []
         self.exchanges: list[tuple[str, str, str]] = []
+        self.additional_scopes: tuple[str, ...] = ()
+        self.refresh_calls = 0
+        self.transient_failure_calls: set[int] = set()
 
-    def begin(self, *, redirect_uri: str) -> AuthorizationRequest:
+    def begin(
+        self,
+        *,
+        redirect_uri: str,
+        additional_scopes: tuple[str, ...] = (),
+    ) -> AuthorizationRequest:
         assert redirect_uri == "http://test/auth/google/callback"
+        self.additional_scopes = additional_scopes
         return AuthorizationRequest(
             url=("https://accounts.google.test/authorize?state=state-value&nonce=nonce-value"),
             state="state-value",
@@ -101,12 +123,19 @@ class FakeOAuth:
             tokens=OAuthTokens(
                 access_token="initial-access",
                 refresh_token=None if self.omit_refresh_token else f"refresh-{code}",
-                granted_scopes=("openid", CALENDAR_READ_SCOPE),
+                granted_scopes=(
+                    ()
+                    if self.omit_granted_scopes
+                    else ("openid", CALENDAR_READ_SCOPE, *self.additional_scopes)
+                ),
                 expires_in=3600,
             ),
         )
 
     async def refresh(self, refresh_token: str) -> OAuthTokens:
+        self.refresh_calls += 1
+        if self.refresh_calls in self.transient_failure_calls:
+            raise OAuthError("temporary OAuth failure")
         if self.unavailable:
             raise OAuthError("temporary OAuth failure")
         if self.revoked:
@@ -238,6 +267,40 @@ class FakeCalendar(CalendarGateway):
         )
 
 
+@dataclass(frozen=True, slots=True)
+class StaticEvidenceConnector:
+    source: EvidenceSource
+    provider: SourceProvider
+    record: EvidenceRecord
+
+    async def search(
+        self,
+        *,
+        request: EvidenceSearchRequest,
+        limit: int,
+    ) -> tuple[EvidenceRecord, ...]:
+        assert request.terms
+        return (self.record,)[:limit]
+
+
+@dataclass(frozen=True, slots=True)
+class RefreshingEvidenceConnector:
+    access_token: Callable[[], Awaitable[str]]
+    source: EvidenceSource
+    provider: SourceProvider
+    record: EvidenceRecord
+
+    async def search(
+        self,
+        *,
+        request: EvidenceSearchRequest,
+        limit: int,
+    ) -> tuple[EvidenceRecord, ...]:
+        assert request.terms
+        assert await self.access_token()
+        return (self.record,)[:limit]
+
+
 class UnavailableCalendar(FakeCalendar):
     async def list_events(
         self,
@@ -265,6 +328,9 @@ class UpdatedBeforeOpenCalendar(FakeCalendar):
 
 def build_live_test_app(
     calendar_type: type[FakeCalendar] = FakeCalendar,
+    *,
+    gmail_factory: Callable[[Callable[[], Awaitable[str]]], EvidenceConnector] | None = None,
+    drive_factory: Callable[[Callable[[], Awaitable[str]]], EvidenceConnector] | None = None,
 ) -> tuple[FastAPI, FakeOAuth]:
     settings = live_settings()
     oauth = FakeOAuth()
@@ -273,6 +339,8 @@ def build_live_test_app(
         settings,
         oauth=oauth,
         calendar_factory=lambda access_token: calendar_type(access_token, event),
+        gmail_factory=gmail_factory,
+        drive_factory=drive_factory,
         now=lambda: NOW,
     )
     return create_app(settings, live_runtime=runtime), oauth
@@ -373,7 +441,7 @@ def test_live_owner_flow_is_private_read_only_and_disconnects() -> None:
 
     assert root.headers["location"] == "/app"
     assert mock_page.status_code == 404
-    assert "Connect Calendar" in connect_page.text
+    assert "Connect Google Workspace" in connect_page.text
     assert callback.status_code == 303
     assert "Apollo Launch Review" in app_page.text
     assert "Declined · briefing available" in app_page.text
@@ -394,7 +462,7 @@ def test_live_owner_flow_is_private_read_only_and_disconnects() -> None:
     assert "Fresh Calendar description" in refreshed_page.text
     assert copied_link.status_code == 403
     assert disconnect.status_code == 303
-    assert "Connect Calendar" in after_disconnect.text
+    assert "Connect Google Workspace" in after_disconnect.text
     assert revocations.json()["revocations"] == ["refresh-owner"]
 
 
@@ -568,6 +636,247 @@ def test_live_session_cookie_is_http_only_and_same_site() -> None:
     assert "max-age=28800" in cookie
 
 
+def test_calendar_gmail_and_drive_are_authorized_in_one_workspace_flow() -> None:
+    async def exercise() -> tuple[Response, tuple[str, ...]]:
+        application, oauth = build_live_test_app()
+        transport = ASGITransport(app=application)
+        async with AsyncClient(transport=transport, base_url="http://test") as client:
+            callback = await connect(client, code="owner")
+            page = await client.get(callback.headers["location"])
+        return page, oauth.additional_scopes
+
+    page, requested_scopes = asyncio.run(exercise())
+
+    assert requested_scopes == CONTEXT_SCOPES
+    assert "Gmail connected" in page.text
+    assert "Drive connected" in page.text
+    assert "Reconnect Gmail access" not in page.text
+    assert "Reconnect Drive access" not in page.text
+
+
+def test_callback_scopes_are_preserved_when_token_response_omits_them() -> None:
+    async def exercise() -> Response:
+        application, oauth = build_live_test_app()
+        transport = ASGITransport(app=application)
+        async with AsyncClient(transport=transport, base_url="http://test") as client:
+            oauth.omit_granted_scopes = True
+            started = await client.get("/auth/google/start", follow_redirects=False)
+            state = parse_qs(urlparse(started.headers["location"]).query)["state"][0]
+            callback = await client.get(
+                "/auth/google/callback",
+                params={
+                    "state": state,
+                    "code": "owner",
+                    "scope": " ".join(
+                        (
+                            "openid",
+                            CALENDAR_READ_SCOPE,
+                            GMAIL_READ_SCOPE,
+                            DRIVE_READ_SCOPE,
+                        )
+                    ),
+                },
+                follow_redirects=False,
+            )
+            return await client.get(callback.headers["location"])
+
+    page = asyncio.run(exercise())
+
+    assert "Gmail connected" in page.text
+    assert "Drive connected" in page.text
+
+
+def test_reconnection_does_not_retain_scopes_missing_from_the_current_grant() -> None:
+    async def exercise() -> Response:
+        application, oauth = build_live_test_app()
+        transport = ASGITransport(app=application)
+        async with AsyncClient(transport=transport, base_url="http://test") as client:
+            first = await connect(client, code="owner")
+            assert first.status_code == 303
+            oauth.omit_granted_scopes = True
+            started = await client.get("/auth/google/start", follow_redirects=False)
+            state = parse_qs(urlparse(started.headers["location"]).query)["state"][0]
+            return await client.get(
+                "/auth/google/callback",
+                params={
+                    "state": state,
+                    "code": "owner",
+                    "scope": " ".join(("openid", CALENDAR_READ_SCOPE, GMAIL_READ_SCOPE)),
+                },
+                follow_redirects=False,
+            )
+
+    response = asyncio.run(exercise())
+
+    assert response.status_code == 400
+    assert "Drive" in response.text
+
+
+def test_connected_gmail_and_drive_evidence_reaches_the_live_briefing_record() -> None:
+    gmail_record = EvidenceRecord(
+        evidence_id="gmail_live_decision",
+        source=EvidenceSource.GMAIL,
+        title="Apollo launch decision",
+        excerpt="Maya confirmed the phased rollout.",
+        occurred_at=NOW - timedelta(days=2),
+        source_url="https://mail.google.com/mail/u/0/#all/live-thread",
+        metadata={"provider": "gmail"},
+    )
+    drive_record = EvidenceRecord(
+        evidence_id="drive_live_brief",
+        source=EvidenceSource.DRIVE,
+        title="Apollo launch brief",
+        excerpt="The current brief lists the support handoff as open.",
+        occurred_at=NOW - timedelta(days=1),
+        source_url="https://drive.google.com/open?id=live-brief",
+        metadata={"provider": "drive"},
+    )
+
+    async def exercise() -> LiveRuntime:
+        application, _ = build_live_test_app(
+            gmail_factory=lambda token: StaticEvidenceConnector(
+                EvidenceSource.GMAIL,
+                SourceProvider.GMAIL,
+                gmail_record,
+            ),
+            drive_factory=lambda token: StaticEvidenceConnector(
+                EvidenceSource.DRIVE,
+                SourceProvider.DRIVE,
+                drive_record,
+            ),
+        )
+        transport = ASGITransport(app=application)
+        async with AsyncClient(transport=transport, base_url="http://test") as client:
+            for source in ("gmail", "drive"):
+                started = await client.get(
+                    f"/auth/google/start?source={source}",
+                    follow_redirects=False,
+                )
+                state_value = parse_qs(urlparse(started.headers["location"]).query)["state"][0]
+                callback = await client.get(
+                    f"/auth/google/callback?state={state_value}&code=owner",
+                    follow_redirects=False,
+                )
+                app_page = await client.get(callback.headers["location"])
+            event_ref = event_ref_for(app_page, "Apollo Launch Review")
+            event_page = await client.get(f"/app/events/{event_ref}")
+            assert event_page.status_code == 200
+        return cast(LiveRuntime, application.state.runtime)
+
+    runtime = asyncio.run(exercise())
+    briefing = next(iter(runtime.briefing_repository.briefings_by_id.values()))
+
+    assert {item.evidence_id for item in briefing.evidence}.issuperset(
+        {"gmail_live_decision", "drive_live_brief"}
+    )
+    assert briefing.missing_sources == ()
+
+
+def test_transient_context_token_failure_degrades_only_that_source() -> None:
+    gmail_record = EvidenceRecord(
+        evidence_id="gmail_unreachable",
+        source=EvidenceSource.GMAIL,
+        title="Apollo launch email",
+        excerpt="This record should be unavailable.",
+        occurred_at=NOW - timedelta(days=2),
+        source_url="https://mail.google.com/mail/u/0/#all/unreachable",
+    )
+    drive_record = EvidenceRecord(
+        evidence_id="drive_reachable",
+        source=EvidenceSource.DRIVE,
+        title="Apollo launch brief",
+        excerpt="The support handoff remains open.",
+        occurred_at=NOW - timedelta(days=1),
+        source_url="https://drive.google.com/open?id=reachable",
+    )
+
+    async def exercise() -> tuple[Response, LiveRuntime]:
+        application, oauth = build_live_test_app(
+            gmail_factory=lambda token: RefreshingEvidenceConnector(
+                token,
+                EvidenceSource.GMAIL,
+                SourceProvider.GMAIL,
+                gmail_record,
+            ),
+            drive_factory=lambda token: RefreshingEvidenceConnector(
+                token,
+                EvidenceSource.DRIVE,
+                SourceProvider.DRIVE,
+                drive_record,
+            ),
+        )
+        transport = ASGITransport(app=application)
+        async with AsyncClient(transport=transport, base_url="http://test") as client:
+            callback = await connect(client, code="owner")
+            app_page = await client.get(callback.headers["location"])
+            event_ref = event_ref_for(app_page, "Apollo Launch Review")
+            oauth.transient_failure_calls.add(4)
+            event_page = await client.get(f"/app/events/{event_ref}")
+        return event_page, cast(LiveRuntime, application.state.runtime)
+
+    page, runtime = asyncio.run(exercise())
+    briefing = next(iter(runtime.briefing_repository.briefings_by_id.values()))
+
+    assert page.status_code == 200
+    assert briefing.missing_sources == (EvidenceSource.GMAIL,)
+    assert "drive_reachable" in {item.evidence_id for item in briefing.evidence}
+    assert "gmail_unreachable" not in {item.evidence_id for item in briefing.evidence}
+
+
+def test_transient_refresh_keeps_last_complete_briefing_visible_as_stale() -> None:
+    gmail_record = EvidenceRecord(
+        evidence_id="gmail_complete",
+        source=EvidenceSource.GMAIL,
+        title="Apollo launch email",
+        excerpt="The phased rollout remains approved.",
+        occurred_at=NOW - timedelta(days=2),
+        source_url="https://mail.google.com/mail/u/0/#all/complete",
+    )
+    drive_record = EvidenceRecord(
+        evidence_id="drive_complete",
+        source=EvidenceSource.DRIVE,
+        title="Apollo launch brief",
+        excerpt="The support handoff remains open.",
+        occurred_at=NOW - timedelta(days=1),
+        source_url="https://drive.google.com/open?id=complete",
+    )
+
+    async def exercise() -> tuple[Response, Response, LiveRuntime]:
+        application, oauth = build_live_test_app(
+            gmail_factory=lambda token: RefreshingEvidenceConnector(
+                token,
+                EvidenceSource.GMAIL,
+                SourceProvider.GMAIL,
+                gmail_record,
+            ),
+            drive_factory=lambda token: RefreshingEvidenceConnector(
+                token,
+                EvidenceSource.DRIVE,
+                SourceProvider.DRIVE,
+                drive_record,
+            ),
+        )
+        transport = ASGITransport(app=application)
+        async with AsyncClient(transport=transport, base_url="http://test") as client:
+            callback = await connect(client, code="owner")
+            app_page = await client.get(callback.headers["location"])
+            event_ref = event_ref_for(app_page, "Apollo Launch Review")
+            complete_page = await client.get(f"/app/events/{event_ref}")
+            oauth.transient_failure_calls.add(oauth.refresh_calls + 3)
+            stale_page = await client.get(f"/app/events/{event_ref}")
+        return complete_page, stale_page, cast(LiveRuntime, application.state.runtime)
+
+    complete_page, stale_page, runtime = asyncio.run(exercise())
+    briefings = tuple(runtime.briefing_repository.briefings_by_id.values())
+
+    assert complete_page.status_code == 200
+    assert stale_page.status_code == 200
+    assert "Showing the last complete briefing" in stale_page.text
+    assert "Gmail" in stale_page.text
+    assert len(briefings) == 1
+    assert briefings[0].missing_sources == ()
+
+
 def test_live_pages_send_browser_security_headers() -> None:
     async def exercise() -> Response:
         application, _ = build_live_test_app()
@@ -598,3 +907,22 @@ def test_missing_offline_token_does_not_create_an_orphan_user() -> None:
     assert callback.status_code == 400
     assert "offline access" in callback.text
     assert runtime.repository.user_for_subject("subject-owner") is None
+
+
+def test_deferred_slack_routes_are_not_registered() -> None:
+    async def exercise() -> tuple[Response, Response, Response]:
+        application, _ = build_live_test_app()
+        transport = ASGITransport(app=application)
+        async with AsyncClient(transport=transport, base_url="http://test") as client:
+            return (
+                await client.get("/auth/slack/start", follow_redirects=False),
+                await client.get(
+                    "/auth/slack/callback?state=slack-state&code=code",
+                    follow_redirects=False,
+                ),
+                await client.post("/auth/slack/disconnect"),
+            )
+
+    start, callback, disconnect = asyncio.run(exercise())
+
+    assert {start.status_code, callback.status_code, disconnect.status_code} == {404}

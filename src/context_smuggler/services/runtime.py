@@ -9,6 +9,7 @@ from context_smuggler.config import Settings
 from context_smuggler.domain.models import EvidenceSource
 from context_smuggler.domain.records import BriefingRecord, JobTrigger
 from context_smuggler.mock_workspace.clock import FakeClock
+from context_smuggler.mock_workspace.connectors import build_synthetic_connector_registry
 from context_smuggler.mock_workspace.providers import MockProviderSet
 from context_smuggler.mock_workspace.queue import FakeTaskQueue
 from context_smuggler.mock_workspace.repository import InMemoryRepository
@@ -27,6 +28,7 @@ class DemoRuntime:
 
     def _reset_components(self) -> None:
         self.workspace = SyntheticWorkspace.load(self.providers.manifest_path)
+        self.connectors = build_synthetic_connector_registry(self.workspace)
         self.clock = FakeClock(self.workspace.now)
         self.queue = FakeTaskQueue()
         self.repository = InMemoryRepository()
@@ -41,6 +43,7 @@ class DemoRuntime:
             briefing_lead_minutes=self.settings.briefing_lead_minutes,
             lookahead_hours=self.settings.calendar_lookahead_hours,
             workspace=self.workspace,
+            connectors=self.connectors,
             clock=self.clock,
             queue=self.queue,
             repository=self.repository,

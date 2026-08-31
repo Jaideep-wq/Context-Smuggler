@@ -10,6 +10,7 @@ from google.adk.apps import App
 from google.adk.models import Gemini
 from google.adk.runners import InMemoryRunner
 from google.genai import types
+from pydantic import ValidationError
 
 from context_smuggler.agent.prompt import build_meeting_prompt
 from context_smuggler.agent.schemas import Claim, MeetingBriefOutput
@@ -19,7 +20,6 @@ from context_smuggler.domain.models import (
     Confidence,
     EventStatus,
     EvidenceRecord,
-    EvidenceSource,
     ResponseStatus,
 )
 from context_smuggler.services.retrieval import RetrievalResult
@@ -35,6 +35,10 @@ Never invent a source ID, URL, cancellation reason, or decline reason. Attendees
 Use low confidence for evidence-backed inference and leave uncertainties empty; deterministic
 application code adds source and missing-context notices.
 Return only the configured structured output. Do not take actions or request more tools."""
+
+
+class ModelSynthesisError(RuntimeError):
+    """Raised when one bounded model attempt does not produce a valid briefing."""
 
 
 class Synthesizer(Protocol):
@@ -64,12 +68,11 @@ def build_adk_app(settings: Settings) -> App:
             retry_options=types.HttpRetryOptions(attempts=3),
         ),
         instruction=AGENT_INSTRUCTION,
-        output_schema=MeetingBriefOutput,
         generate_content_config=types.GenerateContentConfig(
-            temperature=0.1,
-            max_output_tokens=2048,
+            response_mime_type="application/json",
+            max_output_tokens=8192,
         ),
-        mode="single_turn",
+        mode="chat",
         tools=[],
     )
     return App(name=APP_NAME, root_agent=root_agent)
@@ -110,13 +113,18 @@ class AdkGeminiSynthesizer:
                 final_payload = agent_event.output
             elif agent_event.content and agent_event.content.parts:
                 final_payload = agent_event.content.parts[0].text
-        if isinstance(final_payload, MeetingBriefOutput):
-            return final_payload
-        if isinstance(final_payload, str):
-            return MeetingBriefOutput.model_validate(json.loads(final_payload))
-        if isinstance(final_payload, dict):
-            return MeetingBriefOutput.model_validate(final_payload)
-        raise ValueError("ADK agent did not return a structured meeting briefing")
+        try:
+            if isinstance(final_payload, MeetingBriefOutput):
+                return final_payload
+            if isinstance(final_payload, str):
+                return MeetingBriefOutput.model_validate(json.loads(final_payload))
+            if isinstance(final_payload, dict):
+                return MeetingBriefOutput.model_validate(final_payload)
+        except (json.JSONDecodeError, ValidationError) as error:
+            raise ModelSynthesisError(
+                "Gemini returned a briefing that did not match the required schema"
+            ) from error
+        raise ModelSynthesisError("Gemini did not return a structured meeting briefing")
 
 
 class FakeSynthesizer:
@@ -136,6 +144,8 @@ class FakeSynthesizer:
         rollout = evidence.get("gmail_rollout_decision")
         budget = evidence.get("gmail_budget_question")
         launch_brief = evidence.get("drive_launch_brief_v3")
+        meet_transcript = evidence.get("drive_apollo_meet_transcript")
+        collaboration_update = evidence.get("slack_support_handoff")
 
         history_claims = (
             (_claim("The previous review left the budget decision unresolved.", history),)
@@ -150,19 +160,43 @@ class FakeSynthesizer:
         question_claims = (
             (_claim("Has the additional support budget been approved?", budget),) if budget else ()
         )
-        material_claims = (
-            (_claim("Apollo Launch Brief v3 is the current launch plan.", launch_brief),)
-            if launch_brief
-            else ()
+        material_claims = tuple(
+            claim
+            for claim in (
+                _claim("Apollo Launch Brief v3 is the current launch plan.", launch_brief)
+                if launch_brief
+                else None,
+                _claim(
+                    "Slack confirms Leo owns the launch-day support handoff.",
+                    collaboration_update,
+                )
+                if collaboration_update
+                else None,
+                _claim(
+                    "The previous Meet transcript records Leo's support-coverage commitment.",
+                    meet_transcript,
+                )
+                if meet_transcript
+                else None,
+            )
+            if claim is not None
         )
-        commitments = (
-            (
+        commitments = tuple(
+            claim
+            for claim in (
                 _claim(
                     "Confirm support coverage before launch readiness is signed off.", launch_brief
-                ),
+                )
+                if launch_brief
+                else None,
+                _claim(
+                    "Leo committed to confirm launch-day support coverage before this review.",
+                    meet_transcript,
+                )
+                if meet_transcript
+                else None,
             )
-            if launch_brief
-            else ()
+            if claim is not None
         )
         if budget is not None:
             talking_point = _claim(
@@ -211,7 +245,9 @@ class FakeSynthesizer:
             talking_points=(talking_point,),
             uncertainties=(),
             source_coverage=tuple(
-                source for source in EvidenceSource if source not in retrieval.missing_sources
+                source
+                for source in retrieval.searched_sources
+                if source not in retrieval.missing_sources
             ),
             short_summary=short_summary,
             short_summary_evidence_ids=(current.evidence_id,),

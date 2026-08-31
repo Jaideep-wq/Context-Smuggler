@@ -1,6 +1,10 @@
 """Application composition root."""
 
 from context_smuggler.adapters.calendar_google import GoogleCalendarAdapter
+from context_smuggler.adapters.google_evidence import (
+    GoogleDriveConnector,
+    GoogleGmailConnector,
+)
 from context_smuggler.agent.synthesis import AdkGeminiSynthesizer
 from context_smuggler.auth.oauth import GoogleOAuthClient
 from context_smuggler.config import Settings
@@ -25,7 +29,7 @@ def build_providers(settings: Settings) -> MockProviderSet:
 
 
 def build_live_runtime(settings: Settings) -> LiveRuntime:
-    """Build the live Calendar-only runtime from validated secret settings."""
+    """Build the live Google Workspace runtime."""
 
     if settings.mock_mode:
         raise ValueError("Live runtime requires MOCK_MODE=false")
@@ -44,5 +48,7 @@ def build_live_runtime(settings: Settings) -> LiveRuntime:
         settings,
         oauth=oauth,
         calendar_factory=lambda access_token: GoogleCalendarAdapter(access_token),
+        gmail_factory=lambda access_token: GoogleGmailConnector(access_token),
+        drive_factory=lambda access_token: GoogleDriveConnector(access_token),
         synthesizer=synthesizer,
     )

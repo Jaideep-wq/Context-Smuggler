@@ -7,6 +7,7 @@ from datetime import datetime, timedelta
 
 from context_smuggler.agent.synthesis import Synthesizer
 from context_smuggler.domain.calendar_block import MalformedManagedBlock
+from context_smuggler.domain.connectors import ConnectorRegistry
 from context_smuggler.domain.eligibility import classify_event
 from context_smuggler.domain.models import CalendarEvent
 from context_smuggler.domain.records import (
@@ -23,7 +24,7 @@ from context_smuggler.mock_workspace.repository import InMemoryRepository
 from context_smuggler.mock_workspace.scenario import SyntheticWorkspace
 from context_smuggler.services.publisher import ManagedBlockPublisher, PublicationConflict
 from context_smuggler.services.retrieval import RetrievalResult, Retriever
-from context_smuggler.services.validation import validate_briefing
+from context_smuggler.services.validation import validate_briefing_with_safe_summary
 
 
 def _event_revision(event: CalendarEvent) -> str:
@@ -41,6 +42,12 @@ def _event_revision(event: CalendarEvent) -> str:
     return hashlib.sha256("\n".join(values).encode()).hexdigest()
 
 
+def _audit_event_ref(owner_id: str, instance_key: str) -> str:
+    """Return an opaque audit identifier instead of a provider event ID."""
+
+    return "audit_evt_" + hashlib.sha256(f"{owner_id}|{instance_key}".encode()).hexdigest()[:16]
+
+
 class BriefingWorkflow:
     def __init__(
         self,
@@ -50,6 +57,7 @@ class BriefingWorkflow:
         briefing_lead_minutes: int,
         lookahead_hours: int,
         workspace: SyntheticWorkspace,
+        connectors: ConnectorRegistry,
         clock: FakeClock,
         queue: FakeTaskQueue,
         repository: InMemoryRepository,
@@ -64,7 +72,7 @@ class BriefingWorkflow:
         self.queue = queue
         self.repository = repository
         self.synthesizer = synthesizer
-        self.retriever = Retriever(workspace)
+        self.retriever = Retriever(connectors)
         self.publisher = ManagedBlockPublisher(workspace)
 
     async def reconcile(self) -> tuple[BriefingJob, ...]:
@@ -107,7 +115,7 @@ class BriefingWorkflow:
                             occurred_at=now,
                             action="event_rescheduled",
                             job_id=stored.job_id,
-                            event_id=event.event_id,
+                            event_id=_audit_event_ref(self.owner_id, event.instance_key),
                         )
                     )
                 continue
@@ -116,7 +124,7 @@ class BriefingWorkflow:
                     occurred_at=now,
                     action="event_discovered",
                     job_id=stored.job_id,
-                    event_id=event.event_id,
+                    event_id=_audit_event_ref(self.owner_id, event.instance_key),
                     reason_code=decision.reason.value,
                 )
             )
@@ -168,7 +176,7 @@ class BriefingWorkflow:
                         occurred_at=self.clock.now(),
                         action="refresh_no_change",
                         job_id=job.job_id,
-                        event_id=event.event_id,
+                        event_id=_audit_event_ref(self.owner_id, event.instance_key),
                     )
                 )
                 return previous
@@ -191,7 +199,10 @@ class BriefingWorkflow:
                         occurred_at=self.clock.now(),
                         action="status_changed_during_synthesis",
                         job_id=job.job_id,
-                        event_id=latest_after_synthesis.event_id,
+                        event_id=_audit_event_ref(
+                            self.owner_id,
+                            latest_after_synthesis.instance_key,
+                        ),
                         reason_code=latest_after_synthesis_decision.reason.value,
                     )
                 )
@@ -204,10 +215,11 @@ class BriefingWorkflow:
                     retrieval=retrieval,
                     job_id=job.job_id,
                 )
-            validated = validate_briefing(
+            validated = validate_briefing_with_safe_summary(
                 output,
                 retrieval.evidence,
                 missing_sources=retrieval.missing_sources,
+                searched_sources=retrieval.searched_sources,
             )
             output = validated.output
             citations = validated.citations
@@ -223,7 +235,7 @@ class BriefingWorkflow:
                         occurred_at=self.clock.now(),
                         action="event_ineligible_before_publish",
                         job_id=job.job_id,
-                        event_id=latest_event.event_id,
+                        event_id=_audit_event_ref(self.owner_id, latest_event.instance_key),
                         reason_code=latest_decision.reason.value,
                     )
                 )
@@ -236,7 +248,7 @@ class BriefingWorkflow:
                         occurred_at=self.clock.now(),
                         action="calendar_publication_suppressed",
                         job_id=job.job_id,
-                        event_id=latest_event.event_id,
+                        event_id=_audit_event_ref(self.owner_id, latest_event.instance_key),
                         reason_code=latest_decision.reason.value,
                     )
                 )
@@ -289,7 +301,7 @@ class BriefingWorkflow:
                     occurred_at=self.clock.now(),
                     action="job_failed",
                     job_id=job.job_id,
-                    event_id=event.event_id,
+                    event_id=_audit_event_ref(self.owner_id, event.instance_key),
                     reason_code=job.error_code,
                 )
             )
@@ -312,7 +324,7 @@ class BriefingWorkflow:
                 AuditEntry(
                     occurred_at=self.clock.now(),
                     action="refresh_no_change",
-                    event_id=event.event_id,
+                    event_id=_audit_event_ref(self.owner_id, event.instance_key),
                 )
             )
             return current
@@ -384,12 +396,14 @@ class BriefingWorkflow:
                 occurred_at=self.clock.now(),
                 action="briefing_ready",
                 job_id=job.job_id,
-                event_id=job.event_id,
+                event_id=_audit_event_ref(self.owner_id, job.event_instance_key),
                 reason_code=job.state.value,
                 counts={
                     "candidates": retrieval.diagnostics.candidate_count,
                     "retained": retrieval.diagnostics.retained_count,
                     "duplicates": retrieval.diagnostics.duplicate_count,
+                    "irrelevant": retrieval.diagnostics.irrelevant_count,
+                    "suspicious": retrieval.diagnostics.suspicious_count,
                     "citations": len(record.citations),
                     "removed_claims": removed_claim_count,
                 },

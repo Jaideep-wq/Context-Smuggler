@@ -2,7 +2,7 @@
 {% macro claims(title, items) %}
   <section class="brief-section">
     <h2>{{ title }}</h2>
-    {% if items %}<ul class="claim-list">{% for claim in items %}<li><p>{{ claim.text }}</p><div class="citation-row"><span class="confidence {{ claim.confidence.value }}">{{ claim.confidence.value }} confidence</span>{% for evidence_id in claim.evidence_ids %}{% set citation = citation_lookup[evidence_id] %}<a class="citation" href="/briefings/{{ briefing.briefing_id }}/sources/{{ evidence_id }}">{{ citation.source.value|title }} · {{ citation.title }}</a>{% endfor %}</div></li>{% endfor %}</ul>{% else %}<p class="empty">No supported context found.</p>{% endif %}
+    {% if items %}<ul class="claim-list">{% for claim in items %}<li><p>{{ claim.text }}</p><div class="citation-row"><span class="confidence {{ claim.confidence.value }}">{{ claim.confidence.value }} confidence</span>{% for evidence_id in claim.evidence_ids %}{% set citation = citation_lookup[evidence_id] %}<a class="citation" href="/briefings/{{ briefing.briefing_id }}/sources/{{ evidence_id }}">{{ citation.provider|title }} · {{ citation.title }}</a>{% endfor %}</div></li>{% endfor %}</ul>{% else %}<p class="empty">No supported context found.</p>{% endif %}
   </section>
 {% endmacro %}
 {% block title %}{{ briefing.output.title }} · Context Smuggler{% endblock %}

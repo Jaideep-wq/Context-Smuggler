@@ -52,6 +52,22 @@ class OAuthConnection:
 
 
 @dataclass(frozen=True, slots=True)
+class ExternalOAuthConnection:
+    connection_id: str
+    user_id: str
+    provider: str
+    workspace_id: str
+    workspace_name: str
+    status: ConnectionStatus
+    granted_scopes: tuple[str, ...]
+    access_token_ciphertext: str | None
+    access_token_nonce: str | None
+    encryption_key_version: int
+    connected_at: datetime
+    last_error_code: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
 class AuthorizationRequest:
     url: str
     state: str

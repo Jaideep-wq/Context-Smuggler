@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import re
 from dataclasses import dataclass
 from enum import StrEnum
 
@@ -21,10 +22,23 @@ from context_smuggler.services.retrieval import (
     RetrievalDiagnostics,
     RetrievalResult,
     evidence_fingerprint,
+    merge_retrieval_results,
 )
 
 LOW_SIGNAL_TITLES = {"", "block", "busy", "calendar event", "hold", "meeting"}
-REASON_SIGNALS = ("because", "cancelled due", "canceled due", "reason:", "unable to")
+CANCELLATION_REASON_PATTERNS = (
+    re.compile(
+        r"\b(?:cancelled|canceled|cancellation)\b.{0,120}\b(?:because|due to|reason)\b", re.I
+    ),
+    re.compile(
+        r"\b(?:because|due to|reason)\b.{0,120}\b(?:cancelled|canceled|cancellation)\b", re.I
+    ),
+)
+DECLINE_REASON_PATTERNS = (
+    re.compile(r"\b(?:declined|decline)\b.{0,120}\b(?:because|due to|reason)\b", re.I),
+    re.compile(r"\b(?:because|due to|reason)\b.{0,120}\b(?:declined|decline)\b", re.I),
+    re.compile(r"\b(?:unable|cannot|can't) to attend\b.{0,120}\b(?:because|due to)\b", re.I),
+)
 
 
 class ContextOutcome(StrEnum):
@@ -49,6 +63,7 @@ def build_calendar_retrieval(
     unavailable_sources: tuple[EvidenceSource, ...] = (
         EvidenceSource.GMAIL,
         EvidenceSource.DRIVE,
+        EvidenceSource.COLLABORATION,
     ),
 ) -> CalendarRetrieval:
     """Build trusted evidence and distinguish absent context from unavailable sources."""
@@ -69,19 +84,55 @@ def build_calendar_retrieval(
     result = RetrievalResult(
         evidence=evidence,
         missing_sources=unavailable_sources,
-        fingerprint=evidence_fingerprint(event, evidence, unavailable_sources),
+        fingerprint=evidence_fingerprint(
+            event,
+            evidence,
+            unavailable_sources,
+            searched_sources,
+        ),
         diagnostics=RetrievalDiagnostics(
             candidate_count=len(evidence),
             retained_count=len(evidence),
             duplicate_count=0,
             counts_by_source=counts,
         ),
+        searched_sources=searched_sources,
     )
     return CalendarRetrieval(
         result=result,
         searched_sources=searched_sources,
         outcome=outcome,
-        deterministic_uncertainties=_status_uncertainties(event, outcome),
+        deterministic_uncertainties=_status_uncertainties(event, outcome, evidence),
+    )
+
+
+def build_connected_retrieval(
+    event: CalendarEvent,
+    history: tuple[CalendarEvent, ...],
+    external: RetrievalResult,
+) -> CalendarRetrieval:
+    """Combine Calendar history with independently bounded connected sources."""
+
+    calendar = build_calendar_retrieval(
+        event,
+        history,
+        searched_sources=(EvidenceSource.CALENDAR,),
+        unavailable_sources=(),
+    )
+    result = merge_retrieval_results(event, calendar.result, external)
+    external_context = bool(external.evidence)
+    if calendar.outcome is ContextOutcome.FOUND or external_context:
+        outcome = ContextOutcome.FOUND
+    elif result.missing_sources:
+        outcome = ContextOutcome.PARTIAL
+    else:
+        outcome = ContextOutcome.NO_CONTEXT
+    searched_sources = result.searched_sources
+    return CalendarRetrieval(
+        result=result,
+        searched_sources=searched_sources,
+        outcome=outcome,
+        deterministic_uncertainties=_status_uncertainties(event, outcome, result.evidence),
     )
 
 
@@ -213,24 +264,42 @@ def _has_meaningful_context(
 def _status_uncertainties(
     event: CalendarEvent,
     outcome: ContextOutcome,
+    evidence: tuple[EvidenceRecord, ...],
 ) -> tuple[str, ...]:
     notices: list[str] = []
-    description = _user_description(event).casefold()
-    if event.status is EventStatus.CANCELLED and not any(
-        signal in description for signal in REASON_SIGNALS
-    ):
+    reason_found = _has_status_reason(event, evidence)
+    if event.status is EventStatus.CANCELLED and not reason_found:
         notices.append(
             "No evidence-backed cancellation reason was found in connected Calendar context."
         )
-    if event.self_response_status is ResponseStatus.DECLINED and not any(
-        signal in description for signal in REASON_SIGNALS
-    ):
+    if event.self_response_status is ResponseStatus.DECLINED and not reason_found:
         notices.append("No evidence-backed decline reason was found in connected Calendar context.")
     if outcome is ContextOutcome.NO_CONTEXT:
         notices.append(
             "All enabled sources were searched successfully, but no useful context was found."
         )
     return tuple(notices)
+
+
+def _has_status_reason(
+    event: CalendarEvent,
+    evidence: tuple[EvidenceRecord, ...],
+) -> bool:
+    description = _user_description(event)
+    if re.search(r"\breason\s*:", description, re.I):
+        return True
+    external_texts = (
+        f"{item.title} {item.excerpt}"
+        for item in evidence
+        if item.source is not EvidenceSource.CALENDAR
+    )
+    texts = (description, *external_texts)
+    patterns: tuple[re.Pattern[str], ...] = ()
+    if event.status is EventStatus.CANCELLED:
+        patterns = CANCELLATION_REASON_PATTERNS
+    elif event.self_response_status is ResponseStatus.DECLINED:
+        patterns = DECLINE_REASON_PATTERNS
+    return any(pattern.search(text) for text in texts for pattern in patterns)
 
 
 def _status_claim(event: CalendarEvent, title: str) -> str:

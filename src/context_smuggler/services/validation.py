@@ -11,6 +11,7 @@ from context_smuggler.domain.models import EvidenceRecord, EvidenceSource
 from context_smuggler.domain.records import Citation
 
 ALLOWED_SOURCE_HOSTS = {"calendar.google.com", "drive.google.com", "mail.google.com"}
+ALLOWED_SOURCE_SUFFIXES = (".slack.com",)
 URL_IN_TEXT = re.compile(r"https?://", flags=re.IGNORECASE)
 EMAIL_IN_TEXT = re.compile(r"\b[^\s@]+@[^\s@]+\.[^\s@]+\b")
 TOKEN_PATTERN = re.compile(r"[a-z0-9]+")
@@ -71,10 +72,15 @@ FORBIDDEN_SUMMARY_PHRASES = {
     "relationship history",
     "source link",
 }
+SAFE_CALENDAR_SUMMARY_FALLBACK = "Context Smuggler briefing ready."
 
 
 class BriefingValidationError(ValueError):
     """Raised when model output cannot be safely grounded or disclosed."""
+
+
+class ShortSummaryValidationError(BriefingValidationError):
+    """Raised when only the disclosure-safe Calendar summary is invalid."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -89,6 +95,7 @@ def validate_briefing(
     evidence: tuple[EvidenceRecord, ...],
     missing_sources: tuple[EvidenceSource, ...] = (),
     deterministic_uncertainties: tuple[str, ...] = (),
+    searched_sources: tuple[EvidenceSource, ...] = (),
 ) -> ValidatedBriefing:
     """Remove unsupported optional claims and reject unsafe required content."""
 
@@ -111,8 +118,14 @@ def validate_briefing(
         sanitized_sections[field_name] = tuple(retained)
 
     _validate_short_summary(output, evidence_by_id)
-    if set(output.source_coverage) - {item.source for item in evidence}:
-        raise BriefingValidationError("Source coverage claims a source absent from evidence")
+    if searched_sources:
+        source_coverage = tuple(
+            source for source in searched_sources if source not in set(missing_sources)
+        )
+    else:
+        if set(output.source_coverage) - {item.source for item in evidence}:
+            raise BriefingValidationError("Source coverage claims a source absent from evidence")
+        source_coverage = output.source_coverage
 
     uncertainties = (
         *(
@@ -133,6 +146,7 @@ def validate_briefing(
             **output.model_dump(),
             **sanitized_sections,
             "uncertainties": uncertainties,
+            "source_coverage": source_coverage,
         }
     )
     citations = _resolve_citations(sanitized, evidence_by_id)
@@ -140,6 +154,46 @@ def validate_briefing(
         output=sanitized,
         citations=citations,
         removed_claim_count=removed_claim_count,
+    )
+
+
+def validate_briefing_with_safe_summary(
+    output: MeetingBriefOutput,
+    evidence: tuple[EvidenceRecord, ...],
+    missing_sources: tuple[EvidenceSource, ...] = (),
+    deterministic_uncertainties: tuple[str, ...] = (),
+    searched_sources: tuple[EvidenceSource, ...] = (),
+) -> ValidatedBriefing:
+    """Preserve a private brief when only its disclosure-safe Calendar line is rejected."""
+
+    try:
+        return validate_briefing(
+            output,
+            evidence,
+            missing_sources=missing_sources,
+            deterministic_uncertainties=deterministic_uncertainties,
+            searched_sources=searched_sources,
+        )
+    except ShortSummaryValidationError:
+        pass
+    current = next(
+        (item for item in evidence if item.metadata.get("kind") == "current_event"),
+        None,
+    )
+    if current is None:
+        raise BriefingValidationError("Current Calendar evidence is required for safe fallback")
+    fallback = output.model_copy(
+        update={
+            "short_summary": SAFE_CALENDAR_SUMMARY_FALLBACK,
+            "short_summary_evidence_ids": (current.evidence_id,),
+        }
+    )
+    return validate_briefing(
+        fallback,
+        evidence,
+        missing_sources=missing_sources,
+        deterministic_uncertainties=deterministic_uncertainties,
+        searched_sources=searched_sources,
     )
 
 
@@ -164,33 +218,35 @@ def _validate_short_summary(
 ) -> None:
     summary = output.short_summary
     if URL_IN_TEXT.search(summary):
-        raise BriefingValidationError("Calendar summary must not contain arbitrary URLs")
+        raise ShortSummaryValidationError("Calendar summary must not contain arbitrary URLs")
     if EMAIL_IN_TEXT.search(summary):
-        raise BriefingValidationError("Calendar summary must not contain email addresses")
+        raise ShortSummaryValidationError("Calendar summary must not contain email addresses")
     if "\n" in summary or "\r" in summary or "<!--" in summary or "-->" in summary:
-        raise BriefingValidationError("Calendar summary must be one marker-free line")
+        raise ShortSummaryValidationError("Calendar summary must be one marker-free line")
     normalized = " ".join(summary.casefold().split())
     if any(phrase in normalized for phrase in FORBIDDEN_SUMMARY_PHRASES):
-        raise BriefingValidationError("Calendar summary contains private briefing details")
+        raise ShortSummaryValidationError("Calendar summary contains private briefing details")
     if any(evidence_id.casefold() in normalized for evidence_id in evidence_by_id):
-        raise BriefingValidationError("Calendar summary must not expose evidence IDs")
+        raise ShortSummaryValidationError("Calendar summary must not expose evidence IDs")
 
     cited: list[EvidenceRecord] = []
     for evidence_id in output.short_summary_evidence_ids:
         try:
             cited.append(evidence_by_id[evidence_id])
         except KeyError as error:
-            raise BriefingValidationError(
+            raise ShortSummaryValidationError(
                 f"Unknown short-summary evidence ID: {evidence_id}"
             ) from error
     if any(item.metadata.get("kind") != "current_event" for item in cited):
-        raise BriefingValidationError(
+        raise ShortSummaryValidationError(
             "Calendar summary must use only the current shared event as evidence"
         )
+    if summary == SAFE_CALENDAR_SUMMARY_FALLBACK:
+        return
     if not _text_is_supported(summary, tuple(cited)):
-        raise BriefingValidationError("Calendar summary is not grounded in its cited evidence")
+        raise ShortSummaryValidationError("Calendar summary is not grounded in its cited evidence")
     if _copies_long_evidence_phrase(summary, tuple(cited)):
-        raise BriefingValidationError("Calendar summary exposes an evidence excerpt")
+        raise ShortSummaryValidationError("Calendar summary exposes an evidence excerpt")
 
 
 def _text_is_supported(text: str, evidence: tuple[EvidenceRecord, ...]) -> bool:
@@ -319,6 +375,15 @@ def _copies_long_evidence_phrase(
     return False
 
 
+def _is_allowed_source_url(url: str) -> bool:
+    parsed = urlparse(url)
+    hostname = parsed.hostname or ""
+    return parsed.scheme == "https" and (
+        hostname in ALLOWED_SOURCE_HOSTS
+        or any(hostname.endswith(suffix) for suffix in ALLOWED_SOURCE_SUFFIXES)
+    )
+
+
 def _resolve_citations(
     output: MeetingBriefOutput,
     evidence_by_id: dict[str, EvidenceRecord],
@@ -335,13 +400,13 @@ def _resolve_citations(
     citations: list[Citation] = []
     for evidence_id in referenced_ids:
         item = evidence_by_id[evidence_id]
-        parsed = urlparse(item.source_url)
-        if parsed.scheme != "https" or parsed.hostname not in ALLOWED_SOURCE_HOSTS:
+        if not _is_allowed_source_url(item.source_url):
             raise BriefingValidationError(f"Untrusted source URL for {evidence_id}")
         citations.append(
             Citation(
                 evidence_id=item.evidence_id,
                 source=item.source,
+                provider=item.metadata.get("provider", item.source.value),
                 title=item.title,
                 source_url=item.source_url,
                 occurred_at=item.occurred_at,

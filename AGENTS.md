@@ -2,7 +2,7 @@
 
 ## What we are building
 
-Context Smuggler is an autonomous Google Calendar context assistant rather than a chatbot. It detects an upcoming meeting or meaningful timed solo event, gathers relevant history from Calendar, Gmail, Drive, and one approved collaboration source, ranks and deduplicates the evidence, and uses one Google ADK agent with Gemini 3.5 Flash to create a concise briefing in which every factual claim is traceable to a source. Cancelled and declined events still receive a private status-aware briefing so connected sources can explain what changed when evidence exists; the system must never invent a reason. The full briefing is shown on a private authenticated web page. For active writable events only, a short disclosure-safe summary and link are written into one protected block in the original Calendar event description without changing any other field. Slack is the preferred additional live source for the hackathon when a synthetic workspace and app installation are available; explicitly shared or linked Notion pages are the fallback, while Microsoft Teams remains deferred. The hackathon MVP remains meeting-first, uses synthetic data by default, remains runnable in local demo mode, and is deployed on Google Cloud. Complex personal planning such as all-day deadlines, travel, appointments, and custom timing remains stretch work.
+Context Smuggler is an autonomous Google Calendar context assistant rather than a chatbot. It detects an upcoming meeting or meaningful timed solo event, gathers relevant history from Calendar, Gmail, and Drive, ranks and deduplicates the evidence, and uses one Google ADK agent with Gemini 3.5 Flash to create a concise briefing in which every factual claim is traceable to a source. Cancelled and declined events still receive a private status-aware briefing so connected sources can explain what changed when evidence exists; the system must never invent a reason. The full briefing is shown on a private authenticated web page. For active writable events only, a short disclosure-safe summary and link are written into one protected block in the original Calendar event description without changing any other field. Slack, linked/shared Notion retrieval, Microsoft Teams, and other collaboration connectors are deferred to a separate optional phase after the hackathon MVP. The MVP remains meeting-first, uses synthetic data by default, remains runnable in local demo mode, and is deployed on Google Cloud. Complex personal planning such as all-day deadlines, travel, appointments, and custom timing remains stretch work.
 
 ## Sources of truth
 
@@ -34,7 +34,7 @@ Context Smuggler is an autonomous Google Calendar context assistant rather than 
 - Use `No context found` only after every enabled source completed successfully and returned no useful evidence. If any source is disconnected, unauthorized, timed out, or failed, report partial/unavailable coverage instead.
 - Keep complex personal-event classification, `#brief` opt-in, all-day personal deadlines, appointments, travel, and personal timing rules as stretch work.
 - Google Calendar remains the calendar interface. Do not build a replacement calendar dashboard.
-- Calendar, Gmail, and Drive remain required core sources. Phase 4 also adds a provider-neutral connector boundary and one collaboration source: Slack by default when synthetic workspace access is ready, otherwise explicitly linked or shared Notion pages. Microsoft Teams, Google Chat, Jira, GitHub, and broad Notion workspace search remain deferred.
+- Calendar, Gmail, and Drive are the complete Phase 4 source scope. Slack, linked/shared Notion retrieval, Microsoft Teams, Google Chat, Jira, GitHub, and broad Notion workspace search are deferred to a separate optional post-MVP phase.
 - Do not add broad web search, live transcription, post-meeting task execution, a general scheduling engine, or unnecessary multi-agent coordination.
 
 ## Architecture guardrails
@@ -45,7 +45,7 @@ Context Smuggler is an autonomous Google Calendar context assistant rather than 
 - The model is limited to bounded semantic retrieval decisions, ranking assistance, synthesis, and uncertainty-aware writing.
 - The model never receives credentials or direct authority to write Calendar data, publish, or change job state.
 - Maintain clear boundaries between domain rules, workflow services, provider adapters, the agent, authentication, web UI, persistence, and observability.
-- Preserve a runnable mock mode with synthetic Calendar, Gmail, Drive, and collaboration-source data throughout development.
+- Preserve a runnable mock mode with synthetic Calendar, Gmail, and Drive data throughout development.
 
 ## Briefing and evidence rules
 
@@ -71,7 +71,7 @@ Context Smuggler is an autonomous Google Calendar context assistant rather than 
 ## Privacy and security
 
 - Use synthetic data for development, tests, screenshots, demonstrations, and public artifacts.
-- Request Google and third-party OAuth scopes incrementally and document restricted Gmail/Drive plus collaboration-provider scope implications.
+- Use one explicit Google Workspace consent flow for read-only Calendar, Gmail, and Drive access in the hackathon MVP. Keep later Calendar write permission incremental and document restricted Gmail/Drive scope implications. Third-party OAuth belongs to the deferred collaboration phase.
 - Encrypt refresh tokens, isolate every record by authenticated Google user, and enforce ownership on every briefing and source lookup.
 - Persist only bounded evidence excerpts and required metadata. Do not build a mailbox/Drive index or store full source bodies.
 - Redact names, addresses, search terms, URLs, source text, prompts, cookies, and tokens from logs.

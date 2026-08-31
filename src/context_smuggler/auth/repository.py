@@ -4,7 +4,12 @@ from __future__ import annotations
 
 from dataclasses import replace
 
-from context_smuggler.auth.models import ConnectionStatus, OAuthConnection, User
+from context_smuggler.auth.models import (
+    ConnectionStatus,
+    ExternalOAuthConnection,
+    OAuthConnection,
+    User,
+)
 
 
 class InMemoryIdentityRepository:
@@ -14,6 +19,7 @@ class InMemoryIdentityRepository:
         self._users_by_id: dict[str, User] = {}
         self._user_ids_by_subject: dict[str, str] = {}
         self._connections_by_user: dict[str, OAuthConnection] = {}
+        self._external_connections: dict[tuple[str, str], ExternalOAuthConnection] = {}
 
     def upsert_user(self, user: User) -> User:
         existing_id = self._user_ids_by_subject.get(user.google_subject)
@@ -49,6 +55,31 @@ class InMemoryIdentityRepository:
     def connection(self, user_id: str) -> OAuthConnection | None:
         return self._connections_by_user.get(user_id)
 
+    def save_external_connection(self, connection: ExternalOAuthConnection) -> None:
+        if connection.user_id not in self._users_by_id:
+            raise ValueError("External connection owner does not exist")
+        self._external_connections[(connection.user_id, connection.provider)] = connection
+
+    def external_connection(
+        self,
+        user_id: str,
+        provider: str,
+    ) -> ExternalOAuthConnection | None:
+        return self._external_connections.get((user_id, provider))
+
+    def disconnect_external(self, user_id: str, provider: str) -> None:
+        key = (user_id, provider)
+        connection = self._external_connections.get(key)
+        if connection is None:
+            return
+        self._external_connections[key] = replace(
+            connection,
+            status=ConnectionStatus.DISCONNECTED,
+            access_token_ciphertext=None,
+            access_token_nonce=None,
+            last_error_code=None,
+        )
+
     def mark_reauthorization_required(self, user_id: str, error_code: str) -> None:
         connection = self._connections_by_user.get(user_id)
         if connection is None:
@@ -76,3 +107,6 @@ class InMemoryIdentityRepository:
         self._connections_by_user.pop(user_id, None)
         if user is not None:
             self._user_ids_by_subject.pop(user.google_subject, None)
+        for key in tuple(self._external_connections):
+            if key[0] == user_id:
+                self._external_connections.pop(key, None)

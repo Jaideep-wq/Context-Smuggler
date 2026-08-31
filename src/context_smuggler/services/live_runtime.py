@@ -1,8 +1,9 @@
-"""Authenticated Calendar-only runtime for the Phase 3 live integration."""
+"""Authenticated Google Workspace live runtime."""
 
 from __future__ import annotations
 
 import hashlib
+import logging
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
@@ -24,24 +25,45 @@ from context_smuggler.auth.models import (
     ReauthorizationRequired,
     User,
 )
-from context_smuggler.auth.oauth import CALENDAR_READ_SCOPE
+from context_smuggler.auth.oauth import (
+    CALENDAR_READ_SCOPE,
+    CONTEXT_SCOPES,
+    DRIVE_READ_SCOPE,
+    GMAIL_READ_SCOPE,
+    INITIAL_SCOPES,
+)
 from context_smuggler.auth.repository import InMemoryIdentityRepository
 from context_smuggler.config import Settings
+from context_smuggler.domain.connectors import (
+    ConnectorRegistry,
+    EvidenceConnector,
+    SourceProvider,
+    SourceUnavailable,
+    UnavailableEvidenceConnector,
+)
 from context_smuggler.domain.eligibility import EligibilityDecision, classify_event
-from context_smuggler.domain.models import CalendarEvent
+from context_smuggler.domain.models import CalendarEvent, EvidenceRecord, EvidenceSource
 from context_smuggler.domain.ports import CalendarGateway
 from context_smuggler.domain.records import BriefingRecord, PublicationStatus
 from context_smuggler.mock_workspace.repository import InMemoryRepository
 from context_smuggler.services.live_briefing import (
     CalendarOnlySynthesizer,
     ContextOutcome,
-    build_calendar_retrieval,
+    build_connected_retrieval,
 )
-from context_smuggler.services.validation import validate_briefing
+from context_smuggler.services.retrieval import Retriever
+from context_smuggler.services.validation import validate_briefing_with_safe_summary
+
+LOGGER = logging.getLogger(__name__)
 
 
 class OAuthGateway(Protocol):
-    def begin(self, *, redirect_uri: str) -> AuthorizationRequest:
+    def begin(
+        self,
+        *,
+        redirect_uri: str,
+        additional_scopes: tuple[str, ...] = (),
+    ) -> AuthorizationRequest:
         """Create one authorization request."""
 
     async def exchange(
@@ -62,6 +84,7 @@ class OAuthGateway(Protocol):
 
 
 CalendarFactory = Callable[[Callable[[], Awaitable[str]]], CalendarGateway]
+EvidenceFactory = Callable[[Callable[[], Awaitable[str]]], EvidenceConnector]
 
 
 class LiveSourceUnavailable(RuntimeError):
@@ -77,6 +100,8 @@ class LiveEventView:
     history: tuple[CalendarEvent, ...] = ()
     briefing: BriefingRecord | None = None
     context_outcome: ContextOutcome | None = None
+    briefing_is_stale: bool = False
+    refresh_missing_sources: tuple[EvidenceSource, ...] = ()
 
 
 class LiveRuntime:
@@ -86,6 +111,8 @@ class LiveRuntime:
         *,
         oauth: OAuthGateway,
         calendar_factory: CalendarFactory,
+        gmail_factory: EvidenceFactory | None = None,
+        drive_factory: EvidenceFactory | None = None,
         repository: InMemoryIdentityRepository | None = None,
         cipher: TokenCipher | None = None,
         synthesizer: Synthesizer | None = None,
@@ -99,6 +126,8 @@ class LiveRuntime:
         self.settings = settings
         self.oauth = oauth
         self.calendar_factory = calendar_factory
+        self.gmail_factory = gmail_factory
+        self.drive_factory = drive_factory
         self.repository = repository or InMemoryIdentityRepository()
         self.synthesizer = synthesizer or CalendarOnlySynthesizer()
         self.briefing_repository = briefing_repository or InMemoryRepository()
@@ -109,8 +138,12 @@ class LiveRuntime:
         self._now = now or (lambda: datetime.now(UTC))
         self._events_by_owner: dict[str, dict[str, LiveEventView]] = {}
 
-    def begin_oauth(self) -> AuthorizationRequest:
-        return self.oauth.begin(redirect_uri=self.settings.oauth_redirect_uri)
+    def begin_oauth(self, *, context_source: EvidenceSource | None = None) -> AuthorizationRequest:
+        del context_source
+        return self.oauth.begin(
+            redirect_uri=self.settings.oauth_redirect_uri,
+            additional_scopes=CONTEXT_SCOPES,
+        )
 
     async def complete_oauth(
         self,
@@ -118,6 +151,7 @@ class LiveRuntime:
         code: str,
         nonce: str,
         code_verifier: str,
+        callback_scopes: tuple[str, ...] = (),
     ) -> User:
         result = await self.oauth.exchange(
             code=code,
@@ -125,8 +159,6 @@ class LiveRuntime:
             nonce=nonce,
             code_verifier=code_verifier,
         )
-        if CALENDAR_READ_SCOPE not in result.tokens.granted_scopes:
-            raise OAuthError("Google Calendar read permission was not granted")
         now = self._now()
         user_id = "user_" + hashlib.sha256(result.identity.subject.encode()).hexdigest()[:24]
         connection_id = "google_" + hashlib.sha256(user_id.encode()).hexdigest()[:20]
@@ -135,6 +167,36 @@ class LiveRuntime:
         existing = (
             self.repository.connection(existing_user.user_id) if existing_user is not None else None
         )
+        allowed_scopes = set((*INITIAL_SCOPES, *CONTEXT_SCOPES))
+        verified_callback_scopes = tuple(
+            scope for scope in callback_scopes if scope in allowed_scopes
+        )
+        granted_scopes = tuple(
+            dict.fromkeys(
+                (
+                    *result.tokens.granted_scopes,
+                    *verified_callback_scopes,
+                )
+            )
+        )
+        required_scopes = {
+            CALENDAR_READ_SCOPE: "Calendar",
+            GMAIL_READ_SCOPE: "Gmail",
+            DRIVE_READ_SCOPE: "Drive",
+        }
+        missing_permissions = [
+            name for scope, name in required_scopes.items() if scope not in granted_scopes
+        ]
+        if missing_permissions:
+            if existing_user is not None:
+                self.repository.mark_reauthorization_required(
+                    existing_user.user_id,
+                    "missing_workspace_scopes",
+                )
+            raise OAuthError(
+                "Google did not grant required read access for " + ", ".join(missing_permissions)
+            )
+        LOGGER.info("google_workspace_scopes calendar=true gmail=true drive=true")
         if refresh_token is None and existing is not None:
             refresh_token = self._decrypt_connection(existing)
         if refresh_token is None:
@@ -159,7 +221,7 @@ class LiveRuntime:
                 connection_id=connection_id,
                 user_id=user_id,
                 status=ConnectionStatus.ACTIVE,
-                granted_scopes=result.tokens.granted_scopes,
+                granted_scopes=granted_scopes,
                 refresh_token_ciphertext=encrypted.ciphertext,
                 refresh_token_nonce=encrypted.nonce,
                 encryption_key_version=encrypted.key_version,
@@ -233,8 +295,15 @@ class LiveRuntime:
             raise LiveSourceUnavailable("Google Calendar is temporarily unavailable") from error
         briefing: BriefingRecord | None = None
         context_outcome: ContextOutcome | None = None
+        briefing_is_stale = False
+        refresh_missing_sources: tuple[EvidenceSource, ...] = ()
         if eligibility.eligible:
-            briefing, context_outcome = await self._generate_briefing(
+            (
+                briefing,
+                context_outcome,
+                briefing_is_stale,
+                refresh_missing_sources,
+            ) = await self._generate_briefing(
                 user_id,
                 event,
                 history,
@@ -248,6 +317,8 @@ class LiveRuntime:
             history=history,
             briefing=briefing,
             context_outcome=context_outcome,
+            briefing_is_stale=briefing_is_stale,
+            refresh_missing_sources=refresh_missing_sources,
         )
         owner_events = self._events_by_owner[user_id]
         owner_events.pop(event_ref, None)
@@ -285,12 +356,25 @@ class LiveRuntime:
         user_id: str,
         event: CalendarEvent,
         history: tuple[CalendarEvent, ...],
-    ) -> tuple[BriefingRecord, ContextOutcome]:
-        retrieval = build_calendar_retrieval(event, history)
+    ) -> tuple[
+        BriefingRecord,
+        ContextOutcome,
+        bool,
+        tuple[EvidenceSource, ...],
+    ]:
+        external = await Retriever(self._context_registry(user_id)).retrieve(event)
+        retrieval = build_connected_retrieval(event, history, external)
         owner_event_key = f"{user_id}|{event.instance_key}"
         current = self.briefing_repository.current_briefing(owner_event_key)
         if current is not None and current.source_fingerprint == retrieval.result.fingerprint:
-            return current, retrieval.outcome
+            return current, retrieval.outcome, False, ()
+        if (
+            current is not None
+            and not current.missing_sources
+            and retrieval.result.missing_sources
+            and _briefing_event_evidence_matches(current, retrieval.result.evidence)
+        ):
+            return current, ContextOutcome.PARTIAL, True, retrieval.result.missing_sources
         version = self.briefing_repository.next_version(owner_event_key)
         job_seed = f"{owner_event_key}|{retrieval.result.fingerprint}|{version}"
         job_id = "live_job_" + hashlib.sha256(job_seed.encode()).hexdigest()[:16]
@@ -299,11 +383,12 @@ class LiveRuntime:
             retrieval=retrieval.result,
             job_id=job_id,
         )
-        validated = validate_briefing(
+        validated = validate_briefing_with_safe_summary(
             output,
             retrieval.result.evidence,
             missing_sources=retrieval.result.missing_sources,
             deterministic_uncertainties=retrieval.deterministic_uncertainties,
+            searched_sources=retrieval.result.searched_sources,
         )
         briefing_id = "live_brief_" + hashlib.sha256(job_seed.encode()).hexdigest()[:16]
         record = BriefingRecord(
@@ -322,16 +407,62 @@ class LiveRuntime:
             calendar_description=event.description,
         )
         self.briefing_repository.save_briefing(record)
-        return record, retrieval.outcome
+        return record, retrieval.outcome, False, ()
 
     def connection_status(self, user_id: str) -> ConnectionStatus | None:
         connection = self.repository.connection(user_id)
         return connection.status if connection is not None else None
 
+    def context_source_status(self, user_id: str) -> dict[str, bool]:
+        connection = self.repository.connection(user_id)
+        scopes = set(connection.granted_scopes) if connection is not None else set()
+        return {
+            EvidenceSource.GMAIL.value: GMAIL_READ_SCOPE in scopes,
+            EvidenceSource.DRIVE.value: DRIVE_READ_SCOPE in scopes,
+        }
+
     def user(self, user_id: str) -> User | None:
         return self.repository.user(user_id)
 
     def _calendar(self, user_id: str) -> CalendarGateway:
+        return self.calendar_factory(self._access_token(user_id))
+
+    def _context_registry(self, user_id: str) -> ConnectorRegistry:
+        connection = self.repository.connection(user_id)
+        if connection is None or connection.status is not ConnectionStatus.ACTIVE:
+            raise ReauthorizationRequired("Google Calendar is not connected")
+        scopes = set(connection.granted_scopes)
+        gmail: EvidenceConnector
+        drive: EvidenceConnector
+        if GMAIL_READ_SCOPE in scopes and self.gmail_factory is not None:
+            gmail = self.gmail_factory(
+                self._context_access_token(
+                    user_id,
+                    EvidenceSource.GMAIL,
+                    SourceProvider.GMAIL,
+                )
+            )
+        else:
+            gmail = UnavailableEvidenceConnector(EvidenceSource.GMAIL, SourceProvider.GMAIL)
+        if DRIVE_READ_SCOPE in scopes and self.drive_factory is not None:
+            drive = self.drive_factory(
+                self._context_access_token(
+                    user_id,
+                    EvidenceSource.DRIVE,
+                    SourceProvider.DRIVE,
+                )
+            )
+        else:
+            drive = UnavailableEvidenceConnector(EvidenceSource.DRIVE, SourceProvider.DRIVE)
+        connectors: tuple[EvidenceConnector, ...] = (gmail, drive)
+        LOGGER.info(
+            "google_workspace_connectors gmail=%s drive=%s",
+            type(gmail).__name__,
+            type(drive).__name__,
+        )
+        return ConnectorRegistry(connectors)
+
+    def _access_token(self, user_id: str) -> Callable[[], Awaitable[str]]:
         connection = self.repository.connection(user_id)
         if connection is None or connection.status is not ConnectionStatus.ACTIVE:
             raise ReauthorizationRequired("Google Calendar is not connected")
@@ -345,7 +476,29 @@ class LiveRuntime:
                 raise
             return refreshed.access_token
 
-        return self.calendar_factory(access_token)
+        return access_token
+
+    def _context_access_token(
+        self,
+        user_id: str,
+        source: EvidenceSource,
+        provider: SourceProvider,
+    ) -> Callable[[], Awaitable[str]]:
+        calendar_token = self._access_token(user_id)
+
+        async def access_token() -> str:
+            try:
+                return await calendar_token()
+            except ReauthorizationRequired:
+                raise
+            except OAuthError as error:
+                raise SourceUnavailable(
+                    source,
+                    provider,
+                    reason=type(error).__name__,
+                ) from error
+
+        return access_token
 
     def _decrypt_connection(self, connection: OAuthConnection) -> str:
         if connection.refresh_token_ciphertext is None or connection.refresh_token_nonce is None:
@@ -372,3 +525,28 @@ class LiveRuntime:
     def _event_ref(user_id: str, instance_key: str) -> str:
         value = f"{user_id}|{instance_key}"
         return "event_" + hashlib.sha256(value.encode()).hexdigest()[:24]
+
+
+def _briefing_event_evidence_matches(
+    briefing: BriefingRecord,
+    latest_evidence: tuple[EvidenceRecord, ...],
+) -> bool:
+    previous = next(
+        (item for item in briefing.evidence if item.metadata.get("kind") == "current_event"),
+        None,
+    )
+    latest = next(
+        (item for item in latest_evidence if item.metadata.get("kind") == "current_event"),
+        None,
+    )
+    if previous is None or latest is None:
+        return False
+    return (
+        previous.title,
+        previous.excerpt,
+        previous.revision,
+    ) == (
+        latest.title,
+        latest.excerpt,
+        latest.revision,
+    )

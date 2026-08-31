@@ -8,6 +8,7 @@ from context_smuggler.config import Settings
 from context_smuggler.domain.models import (
     CalendarEvent,
     EventStatus,
+    EvidenceRecord,
     EvidenceSource,
     ResponseStatus,
 )
@@ -17,7 +18,9 @@ from context_smuggler.services.live_briefing import (
     CalendarRetrieval,
     ContextOutcome,
     build_calendar_retrieval,
+    build_connected_retrieval,
 )
+from context_smuggler.services.retrieval import RetrievalDiagnostics, RetrievalResult
 from context_smuggler.services.validation import ValidatedBriefing, validate_briefing
 
 
@@ -136,4 +139,101 @@ def test_evidence_backed_status_reason_does_not_claim_the_reason_is_missing() ->
 
     assert not any(
         "cancellation reason" in item.casefold() for item in retrieval.deterministic_uncertainties
+    )
+
+
+def test_connected_status_reason_does_not_claim_the_reason_is_missing() -> None:
+    candidate = replace(event(), status=EventStatus.CANCELLED, description="")
+    gmail_reason = EvidenceRecord(
+        evidence_id="gmail_cancellation_reason",
+        source=EvidenceSource.GMAIL,
+        title="Apollo launch change",
+        excerpt="The meeting was cancelled because the release moved to next week.",
+        occurred_at=candidate.start_at,
+        source_url="https://mail.google.com/mail/u/0/#all/reason",
+    )
+    external = RetrievalResult(
+        evidence=(gmail_reason,),
+        missing_sources=(),
+        fingerprint="external-reason",
+        diagnostics=RetrievalDiagnostics(
+            candidate_count=1,
+            retained_count=1,
+            duplicate_count=0,
+            counts_by_source={EvidenceSource.GMAIL: 1},
+        ),
+        searched_sources=(EvidenceSource.GMAIL, EvidenceSource.DRIVE),
+    )
+
+    retrieval = build_connected_retrieval(candidate, (), external)
+
+    assert not any(
+        "cancellation reason" in item.casefold() for item in retrieval.deterministic_uncertainties
+    )
+
+
+def test_unrelated_causal_phrase_does_not_hide_unknown_status_reason() -> None:
+    candidate = replace(event(), status=EventStatus.CANCELLED, description="")
+    unrelated_reason = EvidenceRecord(
+        evidence_id="gmail_unrelated_reason",
+        source=EvidenceSource.GMAIL,
+        title="Apollo launch budget",
+        excerpt="The budget remains open because procurement needs another review.",
+        occurred_at=candidate.start_at,
+        source_url="https://mail.google.com/mail/u/0/#all/unrelated-reason",
+    )
+    external = RetrievalResult(
+        evidence=(unrelated_reason,),
+        missing_sources=(),
+        fingerprint="unrelated-reason",
+        diagnostics=RetrievalDiagnostics(
+            candidate_count=1,
+            retained_count=1,
+            duplicate_count=0,
+            counts_by_source={EvidenceSource.GMAIL: 1},
+        ),
+        searched_sources=(EvidenceSource.GMAIL, EvidenceSource.DRIVE),
+    )
+
+    retrieval = build_connected_retrieval(candidate, (), external)
+
+    assert any(
+        "cancellation reason" in item.casefold() for item in retrieval.deterministic_uncertainties
+    )
+
+
+def test_successfully_searched_empty_sources_are_reported_as_covered() -> None:
+    candidate = replace(event(), title="Meeting", description="", attendees=(), attachments=())
+    external = RetrievalResult(
+        evidence=(),
+        missing_sources=(),
+        fingerprint="empty-successful-search",
+        diagnostics=RetrievalDiagnostics(
+            candidate_count=0,
+            retained_count=0,
+            duplicate_count=0,
+            counts_by_source={},
+        ),
+        searched_sources=(EvidenceSource.GMAIL, EvidenceSource.DRIVE),
+    )
+    retrieval = build_connected_retrieval(candidate, (), external)
+    output = asyncio.run(
+        CalendarOnlySynthesizer().synthesize(
+            event=candidate,
+            retrieval=retrieval.result,
+            job_id="empty-source-coverage",
+        )
+    )
+
+    validated = validate_briefing(
+        output,
+        retrieval.result.evidence,
+        missing_sources=retrieval.result.missing_sources,
+        searched_sources=retrieval.result.searched_sources,
+    )
+
+    assert validated.output.source_coverage == (
+        EvidenceSource.CALENDAR,
+        EvidenceSource.GMAIL,
+        EvidenceSource.DRIVE,
     )
