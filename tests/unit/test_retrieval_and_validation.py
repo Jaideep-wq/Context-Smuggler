@@ -20,9 +20,11 @@ from context_smuggler.mock_workspace.connectors import (
 )
 from context_smuggler.mock_workspace.scenario import SyntheticWorkspace
 from context_smuggler.services.retrieval import (
+    RetrievalDiagnostics,
     RetrievalResult,
     Retriever,
     build_query_signals,
+    merge_retrieval_results,
 )
 from context_smuggler.services.validation import (
     SAFE_CALENDAR_SUMMARY_FALLBACK,
@@ -99,6 +101,52 @@ def test_retrieval_deduplicates_old_revision_and_ranks_current_evidence() -> Non
     assert result.diagnostics.duplicate_count == 1
     assert result.diagnostics.irrelevant_count == 0
     assert result.diagnostics.suspicious_count == 0
+
+
+def test_merge_reserves_current_event_when_connected_evidence_exceeds_cap() -> None:
+    workspace = SyntheticWorkspace.load(
+        build_providers(Settings.model_validate({"MOCK_MODE": True})).manifest_path
+    )
+    current = EvidenceRecord(
+        evidence_id="cal_current_event",
+        source=EvidenceSource.CALENDAR,
+        title=workspace.event.title,
+        excerpt="Current Calendar event grounding record.",
+        occurred_at=workspace.event.start_at,
+        source_url=workspace.event.source_url,
+        metadata={"kind": "current_event"},
+    )
+    connected = tuple(
+        EvidenceRecord(
+            evidence_id=f"drive_high_rank_{index}",
+            source=EvidenceSource.DRIVE,
+            title=f"Apollo launch readiness transcript {index}",
+            excerpt=(f"Apollo launch readiness support handoff and budget review item {index}."),
+            occurred_at=workspace.event.start_at,
+            source_url=f"https://drive.google.com/open?id=high-rank-{index}",
+            metadata={"kind": "meet_transcript", "direct_attachment": "true"},
+        )
+        for index in range(20)
+    )
+    calendar_result = RetrievalResult(
+        evidence=(current,),
+        missing_sources=(),
+        fingerprint="calendar",
+        diagnostics=RetrievalDiagnostics(1, 1, 0, {EvidenceSource.CALENDAR: 1}),
+        searched_sources=(EvidenceSource.CALENDAR,),
+    )
+    drive_result = RetrievalResult(
+        evidence=connected,
+        missing_sources=(),
+        fingerprint="drive",
+        diagnostics=RetrievalDiagnostics(20, 20, 0, {EvidenceSource.DRIVE: 20}),
+        searched_sources=(EvidenceSource.DRIVE,),
+    )
+
+    merged = merge_retrieval_results(workspace.event, calendar_result, drive_result)
+
+    assert len(merged.evidence) == 15
+    assert merged.evidence[0].evidence_id == "cal_current_event"
 
 
 def test_cross_source_exact_duplicate_keeps_the_best_ranked_permitted_record() -> None:

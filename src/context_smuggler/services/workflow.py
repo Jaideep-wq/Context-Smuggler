@@ -219,6 +219,7 @@ class BriefingWorkflow:
                 output,
                 retrieval.evidence,
                 missing_sources=retrieval.missing_sources,
+                searched_sources=retrieval.searched_sources,
             )
             output = validated.output
             citations = validated.citations

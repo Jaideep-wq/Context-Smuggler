@@ -185,7 +185,7 @@ def merge_retrieval_results(
         )
     )
     deduplicated = _deduplicate(sorted_candidates)
-    ranked = deduplicated[:retained_limit]
+    ranked = _retain_with_current_event(deduplicated, retained_limit)
     missing = tuple(
         dict.fromkeys(source for result in results for source in result.missing_sources)
     )
@@ -217,6 +217,24 @@ def merge_retrieval_results(
         ),
         searched_sources=searched,
     )
+
+
+def _retain_with_current_event(
+    ranked: tuple[EvidenceRecord, ...],
+    limit: int,
+) -> tuple[EvidenceRecord, ...]:
+    """Reserve one bounded slot for the current event grounding record."""
+
+    if limit <= 0:
+        return ()
+    current = next(
+        (record for record in ranked if record.metadata.get("kind") == "current_event"),
+        None,
+    )
+    if current is None:
+        return ranked[:limit]
+    remaining = tuple(record for record in ranked if record.evidence_id != current.evidence_id)
+    return (current, *remaining[: limit - 1])
 
 
 def evidence_fingerprint(

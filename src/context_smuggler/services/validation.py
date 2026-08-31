@@ -91,6 +91,7 @@ def validate_briefing(
     evidence: tuple[EvidenceRecord, ...],
     missing_sources: tuple[EvidenceSource, ...] = (),
     deterministic_uncertainties: tuple[str, ...] = (),
+    searched_sources: tuple[EvidenceSource, ...] = (),
 ) -> ValidatedBriefing:
     """Remove unsupported optional claims and reject unsafe required content."""
 
@@ -113,8 +114,14 @@ def validate_briefing(
         sanitized_sections[field_name] = tuple(retained)
 
     _validate_short_summary(output, evidence_by_id)
-    if set(output.source_coverage) - {item.source for item in evidence}:
-        raise BriefingValidationError("Source coverage claims a source absent from evidence")
+    if searched_sources:
+        source_coverage = tuple(
+            source for source in searched_sources if source not in set(missing_sources)
+        )
+    else:
+        if set(output.source_coverage) - {item.source for item in evidence}:
+            raise BriefingValidationError("Source coverage claims a source absent from evidence")
+        source_coverage = output.source_coverage
 
     uncertainties = (
         *(
@@ -135,6 +142,7 @@ def validate_briefing(
             **output.model_dump(),
             **sanitized_sections,
             "uncertainties": uncertainties,
+            "source_coverage": source_coverage,
         }
     )
     citations = _resolve_citations(sanitized, evidence_by_id)
@@ -150,6 +158,7 @@ def validate_briefing_with_safe_summary(
     evidence: tuple[EvidenceRecord, ...],
     missing_sources: tuple[EvidenceSource, ...] = (),
     deterministic_uncertainties: tuple[str, ...] = (),
+    searched_sources: tuple[EvidenceSource, ...] = (),
 ) -> ValidatedBriefing:
     """Preserve a private brief when only its disclosure-safe Calendar line is rejected."""
 
@@ -159,6 +168,7 @@ def validate_briefing_with_safe_summary(
             evidence,
             missing_sources=missing_sources,
             deterministic_uncertainties=deterministic_uncertainties,
+            searched_sources=searched_sources,
         )
     except BriefingValidationError as error:
         if not str(error).startswith("Calendar summary"):
@@ -180,6 +190,7 @@ def validate_briefing_with_safe_summary(
         evidence,
         missing_sources=missing_sources,
         deterministic_uncertainties=deterministic_uncertainties,
+        searched_sources=searched_sources,
     )
 
 

@@ -26,7 +26,6 @@ OAUTH_STATE = "oauth_state"
 OAUTH_NONCE = "oauth_nonce"
 OAUTH_CODE_VERIFIER = "oauth_code_verifier"
 OAUTH_CONTEXT_REQUEST = "oauth_context_request"
-SLACK_OAUTH_STATE = "slack_oauth_state"
 
 
 def live_runtime(request: Request) -> LiveRuntime:
@@ -82,10 +81,6 @@ async def app_page(request: Request) -> HTMLResponse:
             "calendar_unavailable": calendar_unavailable,
             "context_sources": (
                 runtime.context_source_status(user.user_id) if user is not None else {}
-            ),
-            "slack_configured": runtime.slack_is_configured,
-            "slack_workspace": (
-                runtime.slack_workspace_name(user.user_id) if user is not None else None
             ),
             "csrf_token": request.session.get(SESSION_CSRF),
         },
@@ -170,61 +165,6 @@ async def disconnect_google(
     runtime, user_id = require_live_csrf(request, csrf_token)
     await runtime.disconnect(user_id)
     request.session.clear()
-    return RedirectResponse("/app", status_code=status.HTTP_303_SEE_OTHER)
-
-
-@router.get("/auth/slack/start", include_in_schema=False)
-async def slack_oauth_start(request: Request) -> RedirectResponse:
-    runtime, user_id = require_live_user(request)
-    try:
-        authorization = runtime.begin_slack_oauth(user_id)
-    except OAuthError as oauth_error:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail=str(oauth_error),
-        ) from oauth_error
-    request.session[SLACK_OAUTH_STATE] = authorization.state
-    return RedirectResponse(authorization.url, status_code=status.HTTP_303_SEE_OTHER)
-
-
-@router.get("/auth/slack/callback", include_in_schema=False)
-async def slack_oauth_callback(
-    request: Request,
-    state_value: Annotated[str | None, Query(alias="state")] = None,
-    code: str | None = None,
-    error: str | None = None,
-) -> RedirectResponse:
-    runtime, user_id = require_live_user(request)
-    expected_state = request.session.pop(SLACK_OAUTH_STATE, None)
-    if error is not None:
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Slack consent failed")
-    if (
-        not isinstance(expected_state, str)
-        or not isinstance(state_value, str)
-        or not secrets.compare_digest(expected_state, state_value)
-        or not isinstance(code, str)
-    ):
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Invalid Slack OAuth callback",
-        )
-    try:
-        await runtime.complete_slack_oauth(user_id, code=code)
-    except OAuthError as oauth_error:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail=str(oauth_error),
-        ) from oauth_error
-    return RedirectResponse("/app", status_code=status.HTTP_303_SEE_OTHER)
-
-
-@router.post("/auth/slack/disconnect", include_in_schema=False)
-async def disconnect_slack(
-    request: Request,
-    csrf_token: Annotated[str, Form()],
-) -> RedirectResponse:
-    runtime, user_id = require_live_csrf(request, csrf_token)
-    await runtime.disconnect_slack(user_id)
     return RedirectResponse("/app", status_code=status.HTTP_303_SEE_OTHER)
 
 

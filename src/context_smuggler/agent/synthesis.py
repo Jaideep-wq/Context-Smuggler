@@ -20,7 +20,6 @@ from context_smuggler.domain.models import (
     Confidence,
     EventStatus,
     EvidenceRecord,
-    EvidenceSource,
     ResponseStatus,
 )
 from context_smuggler.services.retrieval import RetrievalResult
@@ -247,8 +246,8 @@ class FakeSynthesizer:
             uncertainties=(),
             source_coverage=tuple(
                 source
-                for source in EvidenceSource
-                if any(item.source is source for item in retrieval.evidence)
+                for source in retrieval.searched_sources
+                if source not in retrieval.missing_sources
             ),
             short_summary=short_summary,
             short_summary_evidence_ids=(current.evidence_id,),

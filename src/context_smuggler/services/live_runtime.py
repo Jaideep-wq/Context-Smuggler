@@ -1,4 +1,4 @@
-"""Authenticated Google Workspace and collaboration-source live runtime."""
+"""Authenticated Google Workspace live runtime."""
 
 from __future__ import annotations
 
@@ -18,7 +18,6 @@ from context_smuggler.auth.crypto import EncryptedToken, TokenCipher, TokenDecry
 from context_smuggler.auth.models import (
     AuthorizationRequest,
     ConnectionStatus,
-    ExternalOAuthConnection,
     OAuthCallbackResult,
     OAuthConnection,
     OAuthError,
@@ -34,7 +33,6 @@ from context_smuggler.auth.oauth import (
     INITIAL_SCOPES,
 )
 from context_smuggler.auth.repository import InMemoryIdentityRepository
-from context_smuggler.auth.slack_oauth import SlackAuthorizationRequest, SlackOAuthGrant
 from context_smuggler.config import Settings
 from context_smuggler.domain.connectors import (
     ConnectorRegistry,
@@ -85,17 +83,6 @@ class OAuthGateway(Protocol):
         """Best-effort revoke a Google grant."""
 
 
-class SlackOAuthGateway(Protocol):
-    def begin(self, *, redirect_uri: str) -> SlackAuthorizationRequest:
-        """Create one owner-bound Slack authorization request."""
-
-    async def exchange(self, *, code: str, redirect_uri: str) -> SlackOAuthGrant:
-        """Exchange one Slack authorization code for a user token."""
-
-    async def revoke(self, access_token: str) -> bool:
-        """Best-effort revoke a Slack grant."""
-
-
 CalendarFactory = Callable[[Callable[[], Awaitable[str]]], CalendarGateway]
 EvidenceFactory = Callable[[Callable[[], Awaitable[str]]], EvidenceConnector]
 
@@ -124,8 +111,6 @@ class LiveRuntime:
         calendar_factory: CalendarFactory,
         gmail_factory: EvidenceFactory | None = None,
         drive_factory: EvidenceFactory | None = None,
-        slack_oauth: SlackOAuthGateway | None = None,
-        slack_factory: EvidenceFactory | None = None,
         repository: InMemoryIdentityRepository | None = None,
         cipher: TokenCipher | None = None,
         synthesizer: Synthesizer | None = None,
@@ -141,8 +126,6 @@ class LiveRuntime:
         self.calendar_factory = calendar_factory
         self.gmail_factory = gmail_factory
         self.drive_factory = drive_factory
-        self.slack_oauth = slack_oauth
-        self.slack_factory = slack_factory
         self.repository = repository or InMemoryIdentityRepository()
         self.synthesizer = synthesizer or CalendarOnlySynthesizer()
         self.briefing_repository = briefing_repository or InMemoryRepository()
@@ -246,7 +229,6 @@ class LiveRuntime:
         return user
 
     async def disconnect(self, user_id: str) -> None:
-        await self.disconnect_slack(user_id)
         connection = self.repository.connection(user_id)
         if connection is not None and connection.status is not ConnectionStatus.DISCONNECTED:
             try:
@@ -257,67 +239,6 @@ class LiveRuntime:
                 await self.oauth.revoke(refresh_token)
         self.repository.disconnect(user_id)
         self._events_by_owner.pop(user_id, None)
-
-    def begin_slack_oauth(self, user_id: str) -> SlackAuthorizationRequest:
-        if self.repository.user(user_id) is None:
-            raise OAuthError("Sign in with Google before connecting Slack")
-        if self.slack_oauth is None:
-            raise OAuthError("Slack is not configured")
-        return self.slack_oauth.begin(redirect_uri=self.settings.slack_redirect_uri)
-
-    async def complete_slack_oauth(self, user_id: str, *, code: str) -> None:
-        if self.repository.user(user_id) is None:
-            raise OAuthError("Sign in with Google before connecting Slack")
-        if self.slack_oauth is None:
-            raise OAuthError("Slack is not configured")
-        grant = await self.slack_oauth.exchange(
-            code=code,
-            redirect_uri=self.settings.slack_redirect_uri,
-        )
-        existing = self.repository.external_connection(user_id, SourceProvider.SLACK.value)
-        if existing is not None and existing.status is ConnectionStatus.ACTIVE:
-            try:
-                previous_token = self._decrypt_external_connection(existing)
-            except OAuthError:
-                previous_token = None
-            if previous_token is not None and previous_token != grant.access_token:
-                await self.slack_oauth.revoke(previous_token)
-        connection_id = (
-            "slack_" + hashlib.sha256(f"{user_id}|{grant.workspace_id}".encode()).hexdigest()[:20]
-        )
-        encrypted = self.cipher.encrypt(
-            grant.access_token,
-            user_id=user_id,
-            connection_id=connection_id,
-        )
-        self.repository.save_external_connection(
-            ExternalOAuthConnection(
-                connection_id=connection_id,
-                user_id=user_id,
-                provider=SourceProvider.SLACK.value,
-                workspace_id=grant.workspace_id,
-                workspace_name=grant.workspace_name,
-                status=ConnectionStatus.ACTIVE,
-                granted_scopes=grant.granted_scopes,
-                access_token_ciphertext=encrypted.ciphertext,
-                access_token_nonce=encrypted.nonce,
-                encryption_key_version=encrypted.key_version,
-                connected_at=self._now(),
-            )
-        )
-
-    async def disconnect_slack(self, user_id: str) -> None:
-        connection = self.repository.external_connection(user_id, SourceProvider.SLACK.value)
-        if connection is None or connection.status is ConnectionStatus.DISCONNECTED:
-            return
-        access_token: str | None = None
-        try:
-            access_token = self._decrypt_external_connection(connection)
-        except OAuthError:
-            pass
-        if access_token is not None and self.slack_oauth is not None:
-            await self.slack_oauth.revoke(access_token)
-        self.repository.disconnect_external(user_id, SourceProvider.SLACK.value)
 
     async def discover_events(self, user_id: str) -> tuple[LiveEventView, ...]:
         calendar = self._calendar(user_id)
@@ -444,6 +365,7 @@ class LiveRuntime:
             retrieval.result.evidence,
             missing_sources=retrieval.result.missing_sources,
             deterministic_uncertainties=retrieval.deterministic_uncertainties,
+            searched_sources=retrieval.result.searched_sources,
         )
         briefing_id = "live_brief_" + hashlib.sha256(job_seed.encode()).hexdigest()[:16]
         record = BriefingRecord(
@@ -471,26 +393,10 @@ class LiveRuntime:
     def context_source_status(self, user_id: str) -> dict[str, bool]:
         connection = self.repository.connection(user_id)
         scopes = set(connection.granted_scopes) if connection is not None else set()
-        collaboration = self.repository.external_connection(user_id, SourceProvider.SLACK.value)
         return {
             EvidenceSource.GMAIL.value: GMAIL_READ_SCOPE in scopes,
             EvidenceSource.DRIVE.value: DRIVE_READ_SCOPE in scopes,
-            EvidenceSource.COLLABORATION.value: (
-                collaboration is not None
-                and collaboration.status is ConnectionStatus.ACTIVE
-                and self.slack_factory is not None
-            ),
         }
-
-    @property
-    def slack_is_configured(self) -> bool:
-        return self.slack_oauth is not None and self.slack_factory is not None
-
-    def slack_workspace_name(self, user_id: str) -> str | None:
-        connection = self.repository.external_connection(user_id, SourceProvider.SLACK.value)
-        if connection is None or connection.status is not ConnectionStatus.ACTIVE:
-            return None
-        return connection.workspace_name
 
     def user(self, user_id: str) -> User | None:
         return self.repository.user(user_id)
@@ -525,37 +431,13 @@ class LiveRuntime:
             )
         else:
             drive = UnavailableEvidenceConnector(EvidenceSource.DRIVE, SourceProvider.DRIVE)
-        connectors: list[EvidenceConnector] = [gmail, drive]
+        connectors: tuple[EvidenceConnector, ...] = (gmail, drive)
         LOGGER.info(
             "google_workspace_connectors gmail=%s drive=%s",
             type(gmail).__name__,
             type(drive).__name__,
         )
-        slack_connection = self.repository.external_connection(user_id, SourceProvider.SLACK.value)
-        if (
-            slack_connection is not None
-            and slack_connection.status is ConnectionStatus.ACTIVE
-            and self.slack_factory is not None
-        ):
-            connectors.append(self.slack_factory(self._slack_access_token(user_id)))
-        return ConnectorRegistry(tuple(connectors))
-
-    def _slack_access_token(self, user_id: str) -> Callable[[], Awaitable[str]]:
-        connection = self.repository.external_connection(user_id, SourceProvider.SLACK.value)
-        if connection is None or connection.status is not ConnectionStatus.ACTIVE:
-            raise SourceUnavailable(EvidenceSource.COLLABORATION, SourceProvider.SLACK)
-
-        async def access_token() -> str:
-            try:
-                return self._decrypt_external_connection(connection)
-            except OAuthError as error:
-                self.repository.disconnect_external(user_id, SourceProvider.SLACK.value)
-                raise SourceUnavailable(
-                    EvidenceSource.COLLABORATION,
-                    SourceProvider.SLACK,
-                ) from error
-
-        return access_token
+        return ConnectorRegistry(connectors)
 
     def _access_token(self, user_id: str) -> Callable[[], Awaitable[str]]:
         connection = self.repository.connection(user_id)
@@ -615,23 +497,6 @@ class LiveRuntime:
                 "token_decryption",
             )
             raise ReauthorizationRequired("Google Calendar must be reconnected") from error
-
-    def _decrypt_external_connection(self, connection: ExternalOAuthConnection) -> str:
-        if connection.access_token_ciphertext is None or connection.access_token_nonce is None:
-            raise OAuthError("Slack is not connected")
-        encrypted = EncryptedToken(
-            ciphertext=connection.access_token_ciphertext,
-            nonce=connection.access_token_nonce,
-            key_version=connection.encryption_key_version,
-        )
-        try:
-            return self.cipher.decrypt(
-                encrypted,
-                user_id=connection.user_id,
-                connection_id=connection.connection_id,
-            )
-        except TokenDecryptionError as error:
-            raise OAuthError("Slack must be reconnected") from error
 
     @staticmethod
     def _event_ref(user_id: str, instance_key: str) -> str:

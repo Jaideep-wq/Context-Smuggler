@@ -170,3 +170,40 @@ def test_connected_status_reason_does_not_claim_the_reason_is_missing() -> None:
     assert not any(
         "cancellation reason" in item.casefold() for item in retrieval.deterministic_uncertainties
     )
+
+
+def test_successfully_searched_empty_sources_are_reported_as_covered() -> None:
+    candidate = replace(event(), title="Meeting", description="", attendees=(), attachments=())
+    external = RetrievalResult(
+        evidence=(),
+        missing_sources=(),
+        fingerprint="empty-successful-search",
+        diagnostics=RetrievalDiagnostics(
+            candidate_count=0,
+            retained_count=0,
+            duplicate_count=0,
+            counts_by_source={},
+        ),
+        searched_sources=(EvidenceSource.GMAIL, EvidenceSource.DRIVE),
+    )
+    retrieval = build_connected_retrieval(candidate, (), external)
+    output = asyncio.run(
+        CalendarOnlySynthesizer().synthesize(
+            event=candidate,
+            retrieval=retrieval.result,
+            job_id="empty-source-coverage",
+        )
+    )
+
+    validated = validate_briefing(
+        output,
+        retrieval.result.evidence,
+        missing_sources=retrieval.result.missing_sources,
+        searched_sources=retrieval.result.searched_sources,
+    )
+
+    assert validated.output.source_coverage == (
+        EvidenceSource.CALENDAR,
+        EvidenceSource.GMAIL,
+        EvidenceSource.DRIVE,
+    )
