@@ -79,6 +79,10 @@ class BriefingValidationError(ValueError):
     """Raised when model output cannot be safely grounded or disclosed."""
 
 
+class ShortSummaryValidationError(BriefingValidationError):
+    """Raised when only the disclosure-safe Calendar summary is invalid."""
+
+
 @dataclass(frozen=True, slots=True)
 class ValidatedBriefing:
     output: MeetingBriefOutput
@@ -170,9 +174,8 @@ def validate_briefing_with_safe_summary(
             deterministic_uncertainties=deterministic_uncertainties,
             searched_sources=searched_sources,
         )
-    except BriefingValidationError as error:
-        if not str(error).startswith("Calendar summary"):
-            raise
+    except ShortSummaryValidationError:
+        pass
     current = next(
         (item for item in evidence if item.metadata.get("kind") == "current_event"),
         None,
@@ -215,35 +218,35 @@ def _validate_short_summary(
 ) -> None:
     summary = output.short_summary
     if URL_IN_TEXT.search(summary):
-        raise BriefingValidationError("Calendar summary must not contain arbitrary URLs")
+        raise ShortSummaryValidationError("Calendar summary must not contain arbitrary URLs")
     if EMAIL_IN_TEXT.search(summary):
-        raise BriefingValidationError("Calendar summary must not contain email addresses")
+        raise ShortSummaryValidationError("Calendar summary must not contain email addresses")
     if "\n" in summary or "\r" in summary or "<!--" in summary or "-->" in summary:
-        raise BriefingValidationError("Calendar summary must be one marker-free line")
+        raise ShortSummaryValidationError("Calendar summary must be one marker-free line")
     normalized = " ".join(summary.casefold().split())
     if any(phrase in normalized for phrase in FORBIDDEN_SUMMARY_PHRASES):
-        raise BriefingValidationError("Calendar summary contains private briefing details")
+        raise ShortSummaryValidationError("Calendar summary contains private briefing details")
     if any(evidence_id.casefold() in normalized for evidence_id in evidence_by_id):
-        raise BriefingValidationError("Calendar summary must not expose evidence IDs")
+        raise ShortSummaryValidationError("Calendar summary must not expose evidence IDs")
 
     cited: list[EvidenceRecord] = []
     for evidence_id in output.short_summary_evidence_ids:
         try:
             cited.append(evidence_by_id[evidence_id])
         except KeyError as error:
-            raise BriefingValidationError(
+            raise ShortSummaryValidationError(
                 f"Unknown short-summary evidence ID: {evidence_id}"
             ) from error
     if any(item.metadata.get("kind") != "current_event" for item in cited):
-        raise BriefingValidationError(
+        raise ShortSummaryValidationError(
             "Calendar summary must use only the current shared event as evidence"
         )
     if summary == SAFE_CALENDAR_SUMMARY_FALLBACK:
         return
     if not _text_is_supported(summary, tuple(cited)):
-        raise BriefingValidationError("Calendar summary is not grounded in its cited evidence")
+        raise ShortSummaryValidationError("Calendar summary is not grounded in its cited evidence")
     if _copies_long_evidence_phrase(summary, tuple(cited)):
-        raise BriefingValidationError("Calendar summary exposes an evidence excerpt")
+        raise ShortSummaryValidationError("Calendar summary exposes an evidence excerpt")
 
 
 def _text_is_supported(text: str, evidence: tuple[EvidenceRecord, ...]) -> bool:

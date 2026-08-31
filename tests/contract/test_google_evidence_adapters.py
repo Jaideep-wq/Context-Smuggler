@@ -51,6 +51,21 @@ def test_query_builders_bound_and_escape_provider_queries() -> None:
     assert all("trashed = false" in query for query in drive)
 
 
+def test_gmail_terms_use_bounded_or_for_events_without_attendees() -> None:
+    request = EvidenceSearchRequest(
+        terms=("baseframe", "launch", "planning", "review"),
+        attendees=(),
+        starts_after=START,
+        starts_before=END,
+    )
+
+    queries = build_gmail_queries(request)
+
+    assert queries == (
+        'after:2026/05/30 before:2026/08/29 {"baseframe" "launch" "planning" "review"}',
+    )
+
+
 def test_gmail_search_paginates_and_normalizes_only_metadata_and_snippets() -> None:
     observed: list[httpx.Request] = []
 

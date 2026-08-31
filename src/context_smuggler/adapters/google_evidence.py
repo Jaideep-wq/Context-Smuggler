@@ -39,14 +39,18 @@ def build_gmail_queries(request: EvidenceSearchRequest) -> tuple[str, ...]:
 
     date_filter = f"after:{request.starts_after:%Y/%m/%d} before:{request.starts_before:%Y/%m/%d}"
     quoted_terms = [f'"{term}"' for term in request.terms[:4] if term.isalnum()]
+    term_group = f"{{{' '.join(quoted_terms)}}}" if quoted_terms else ""
     queries: list[str] = []
-    if quoted_terms:
-        queries.append(" ".join((date_filter, *quoted_terms)))
+    if term_group:
+        queries.append(" ".join((date_filter, term_group)))
     for attendee in request.attendees:
         if not EMAIL_PATTERN.fullmatch(attendee):
             continue
         participant = f"{{from:{attendee} to:{attendee}}}"
-        queries.append(" ".join((date_filter, participant, *quoted_terms[:2])))
+        attendee_terms = f"{{{' '.join(quoted_terms[:2])}}}" if quoted_terms else ""
+        queries.append(
+            " ".join(value for value in (date_filter, participant, attendee_terms) if value)
+        )
         if len(queries) == MAX_QUERY_COUNT:
             break
     if not queries:

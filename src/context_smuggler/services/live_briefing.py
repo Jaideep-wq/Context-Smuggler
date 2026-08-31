@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import re
 from dataclasses import dataclass
 from enum import StrEnum
 
@@ -25,7 +26,19 @@ from context_smuggler.services.retrieval import (
 )
 
 LOW_SIGNAL_TITLES = {"", "block", "busy", "calendar event", "hold", "meeting"}
-REASON_SIGNALS = ("because", "cancelled due", "canceled due", "reason:", "unable to")
+CANCELLATION_REASON_PATTERNS = (
+    re.compile(
+        r"\b(?:cancelled|canceled|cancellation)\b.{0,120}\b(?:because|due to|reason)\b", re.I
+    ),
+    re.compile(
+        r"\b(?:because|due to|reason)\b.{0,120}\b(?:cancelled|canceled|cancellation)\b", re.I
+    ),
+)
+DECLINE_REASON_PATTERNS = (
+    re.compile(r"\b(?:declined|decline)\b.{0,120}\b(?:because|due to|reason)\b", re.I),
+    re.compile(r"\b(?:because|due to|reason)\b.{0,120}\b(?:declined|decline)\b", re.I),
+    re.compile(r"\b(?:unable|cannot|can't) to attend\b.{0,120}\b(?:because|due to)\b", re.I),
+)
 
 
 class ContextOutcome(StrEnum):
@@ -254,10 +267,7 @@ def _status_uncertainties(
     evidence: tuple[EvidenceRecord, ...],
 ) -> tuple[str, ...]:
     notices: list[str] = []
-    evidence_text = " ".join(
-        (_user_description(event), *(f"{item.title} {item.excerpt}" for item in evidence))
-    ).casefold()
-    reason_found = any(signal in evidence_text for signal in REASON_SIGNALS)
+    reason_found = _has_status_reason(event, evidence)
     if event.status is EventStatus.CANCELLED and not reason_found:
         notices.append(
             "No evidence-backed cancellation reason was found in connected Calendar context."
@@ -269,6 +279,27 @@ def _status_uncertainties(
             "All enabled sources were searched successfully, but no useful context was found."
         )
     return tuple(notices)
+
+
+def _has_status_reason(
+    event: CalendarEvent,
+    evidence: tuple[EvidenceRecord, ...],
+) -> bool:
+    description = _user_description(event)
+    if re.search(r"\breason\s*:", description, re.I):
+        return True
+    external_texts = (
+        f"{item.title} {item.excerpt}"
+        for item in evidence
+        if item.source is not EvidenceSource.CALENDAR
+    )
+    texts = (description, *external_texts)
+    patterns: tuple[re.Pattern[str], ...] = ()
+    if event.status is EventStatus.CANCELLED:
+        patterns = CANCELLATION_REASON_PATTERNS
+    elif event.self_response_status is ResponseStatus.DECLINED:
+        patterns = DECLINE_REASON_PATTERNS
+    return any(pattern.search(text) for text in texts for pattern in patterns)
 
 
 def _status_claim(event: CalendarEvent, title: str) -> str:

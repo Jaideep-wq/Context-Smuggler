@@ -389,6 +389,16 @@ def test_unsafe_calendar_summary_uses_non_factual_safe_fallback() -> None:
     assert validated.output.short_summary_evidence_ids == (current.evidence_id,)
 
 
+def test_unknown_short_summary_evidence_id_uses_safe_fallback() -> None:
+    _, result, output = asyncio.run(retrieval_fixture())
+    unsafe = output.model_copy(update={"short_summary_evidence_ids": ("cal_current_event_typo",)})
+
+    validated = validate_briefing_with_safe_summary(unsafe, result.evidence)
+
+    assert validated.output.short_summary == SAFE_CALENDAR_SUMMARY_FALLBACK
+    assert validated.output.short_summary_evidence_ids == ("cal_current_event",)
+
+
 def test_calendar_summary_cannot_disclose_private_source_details() -> None:
     _, result, output = asyncio.run(retrieval_fixture())
     unsafe = output.model_copy(
