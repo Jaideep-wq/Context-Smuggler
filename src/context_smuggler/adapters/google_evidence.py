@@ -30,6 +30,7 @@ MAX_TRANSCRIPT_CANDIDATES = 5
 MAX_EXCERPT_INPUT_CHARS = 4000
 GMAIL_HTTP_TIMEOUT_SECONDS = 25
 GOOGLE_REQUEST_ATTEMPTS = 2
+RETRYABLE_GOOGLE_STATUS_CODES = {429, 500, 502, 503, 504}
 EMAIL_PATTERN = re.compile(r"^[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}$", re.IGNORECASE)
 DRIVE_ID_PATTERN = re.compile(r"^[A-Za-z0-9_-]{5,}$")
 SAFE_PROVIDER_REASON = re.compile(r"^[A-Za-z0-9_.:-]{1,120}$")
@@ -325,6 +326,11 @@ async def _get_json(
                 params=params,
                 headers={"Authorization": f"Bearer {token}", "Accept": "application/json"},
             )
+            if (
+                response.status_code in RETRYABLE_GOOGLE_STATUS_CODES
+                and attempt + 1 < GOOGLE_REQUEST_ATTEMPTS
+            ):
+                continue
             break
         except httpx.TimeoutException as error:
             if attempt + 1 == GOOGLE_REQUEST_ATTEMPTS:

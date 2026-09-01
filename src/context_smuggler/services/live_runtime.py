@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import logging
 from collections.abc import Awaitable, Callable
@@ -55,6 +56,7 @@ from context_smuggler.services.retrieval import Retriever
 from context_smuggler.services.validation import validate_briefing_with_safe_summary
 
 LOGGER = logging.getLogger(__name__)
+ACCESS_TOKEN_EXPIRY_SKEW = timedelta(seconds=60)
 
 
 class OAuthGateway(Protocol):
@@ -104,6 +106,14 @@ class LiveEventView:
     refresh_missing_sources: tuple[EvidenceSource, ...] = ()
 
 
+@dataclass(frozen=True, slots=True)
+class CachedAccessToken:
+    """An owner-bound Google access token kept only in process memory."""
+
+    value: str
+    expires_at: datetime
+
+
 class LiveRuntime:
     def __init__(
         self,
@@ -137,6 +147,8 @@ class LiveRuntime:
         )
         self._now = now or (lambda: datetime.now(UTC))
         self._events_by_owner: dict[str, dict[str, LiveEventView]] = {}
+        self._access_tokens_by_owner: dict[str, CachedAccessToken] = {}
+        self._access_token_locks: dict[str, asyncio.Lock] = {}
 
     def begin_oauth(self, *, context_source: EvidenceSource | None = None) -> AuthorizationRequest:
         del context_source
@@ -228,6 +240,7 @@ class LiveRuntime:
                 granted_at=now,
             )
         )
+        self._cache_access_token(user_id, result.tokens, now=now)
         return user
 
     async def disconnect(self, user_id: str) -> None:
@@ -241,6 +254,8 @@ class LiveRuntime:
                 await self.oauth.revoke(refresh_token)
         self.repository.disconnect(user_id)
         self._events_by_owner.pop(user_id, None)
+        self._access_tokens_by_owner.pop(user_id, None)
+        self._access_token_locks.pop(user_id, None)
 
     async def discover_events(self, user_id: str) -> tuple[LiveEventView, ...]:
         calendar = self._calendar(user_id)
@@ -469,14 +484,50 @@ class LiveRuntime:
         refresh_token = self._decrypt_connection(connection)
 
         async def access_token() -> str:
-            try:
-                refreshed = await self.oauth.refresh(refresh_token)
-            except ReauthorizationRequired:
-                self.repository.mark_reauthorization_required(user_id, "invalid_grant")
-                raise
-            return refreshed.access_token
+            cached = self._valid_cached_access_token(user_id)
+            if cached is not None:
+                return cached
+            lock = self._access_token_locks.setdefault(user_id, asyncio.Lock())
+            async with lock:
+                cached = self._valid_cached_access_token(user_id)
+                if cached is not None:
+                    return cached
+                try:
+                    refreshed = await self.oauth.refresh(refresh_token)
+                except ReauthorizationRequired:
+                    self._access_tokens_by_owner.pop(user_id, None)
+                    self.repository.mark_reauthorization_required(user_id, "invalid_grant")
+                    raise
+                self._cache_access_token(user_id, refreshed)
+                return refreshed.access_token
 
         return access_token
+
+    def _valid_cached_access_token(self, user_id: str) -> str | None:
+        cached = self._access_tokens_by_owner.get(user_id)
+        if cached is None:
+            return None
+        if cached.expires_at <= self._now():
+            self._access_tokens_by_owner.pop(user_id, None)
+            return None
+        return cached.value
+
+    def _cache_access_token(
+        self,
+        user_id: str,
+        tokens: OAuthTokens,
+        *,
+        now: datetime | None = None,
+    ) -> None:
+        lifetime = timedelta(seconds=max(tokens.expires_in, 0)) - ACCESS_TOKEN_EXPIRY_SKEW
+        if lifetime <= timedelta(0):
+            self._access_tokens_by_owner.pop(user_id, None)
+            return
+        issued_at = now or self._now()
+        self._access_tokens_by_owner[user_id] = CachedAccessToken(
+            value=tokens.access_token,
+            expires_at=issued_at + lifetime,
+        )
 
     def _context_access_token(
         self,

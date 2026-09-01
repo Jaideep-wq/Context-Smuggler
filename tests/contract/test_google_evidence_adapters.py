@@ -142,6 +142,31 @@ def test_gmail_search_retries_one_transport_timeout() -> None:
     assert attempts == len(build_gmail_queries(search_request())) + 1
 
 
+def test_gmail_search_retries_one_retryable_google_status() -> None:
+    attempts = 0
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal attempts
+        attempts += 1
+        if attempts == 1:
+            return httpx.Response(
+                429,
+                json={
+                    "error": {
+                        "status": "RESOURCE_EXHAUSTED",
+                        "errors": [{"reason": "rateLimitExceeded"}],
+                    }
+                },
+            )
+        return httpx.Response(200, json={"messages": []})
+
+    connector = GoogleGmailConnector(access_token, transport=httpx.MockTransport(handler))
+    evidence = asyncio.run(connector.search(request=search_request(), limit=2))
+
+    assert evidence == ()
+    assert attempts == len(build_gmail_queries(search_request())) + 1
+
+
 def test_gmail_html_body_is_sanitized_when_plain_text_is_absent() -> None:
     def handler(request: httpx.Request) -> httpx.Response:
         if request.url.path.endswith("/users/me/messages"):
