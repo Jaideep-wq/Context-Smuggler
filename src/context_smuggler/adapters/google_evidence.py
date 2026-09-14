@@ -155,6 +155,8 @@ class GoogleGmailConnector:
                     source=self.source,
                     provider=self.provider,
                 )
+                if not payload:
+                    continue
                 records.append(_gmail_record(payload, fallback=request.starts_after))
             return tuple(records)
 
@@ -347,6 +349,8 @@ async def _get_json(
             ) from error
     if response is None:  # pragma: no cover - the bounded loop always returns or raises
         raise SourceUnavailable(source, provider, reason="NoResponse")
+    if response.status_code == 204:
+        return {}
     if response.is_error:
         raise SourceUnavailable(
             source,

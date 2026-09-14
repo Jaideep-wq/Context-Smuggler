@@ -50,8 +50,17 @@ def test_one_adk_agent_uses_required_gemini_model_and_structured_output() -> Non
 
 
 class FakeSessionService:
-    async def create_session(self, **kwargs: object) -> None:
+    def __init__(self) -> None:
+        self.created = 0
+        self.deleted: list[str] = []
+
+    async def create_session(self, **kwargs: object) -> object:
         del kwargs
+        self.created += 1
+        return SimpleNamespace(id=f"session-{self.created}")
+
+    async def delete_session(self, **kwargs: object) -> None:
+        self.deleted.append(str(kwargs["session_id"]))
 
 
 class FakeRunner:
@@ -115,7 +124,8 @@ def test_invalid_model_json_raises_safe_typed_error() -> None:
         searched_sources=(EvidenceSource.CALENDAR,),
     )
     synthesizer = object.__new__(AdkGeminiSynthesizer)
-    synthesizer.runner = cast(Any, FakeRunner(json.dumps({"title": "incomplete"})))
+    runner = FakeRunner(json.dumps({"title": "incomplete"}))
+    synthesizer.runner = cast(Any, runner)
 
     with pytest.raises(ModelSynthesisError, match="required schema"):
         asyncio.run(
@@ -125,3 +135,6 @@ def test_invalid_model_json_raises_safe_typed_error() -> None:
                 job_id="job_safe_error",
             )
         )
+
+    assert runner.session_service.created == 1
+    assert runner.session_service.deleted == ["session-1"]

@@ -14,7 +14,7 @@ from context_smuggler.adapters.calendar_google import (
     CalendarAuthorizationError,
     CalendarProviderError,
 )
-from context_smuggler.agent.synthesis import Synthesizer
+from context_smuggler.agent.synthesis import ModelSynthesisError, Synthesizer
 from context_smuggler.auth.crypto import EncryptedToken, TokenCipher, TokenDecryptionError
 from context_smuggler.auth.models import (
     AuthorizationRequest,
@@ -53,7 +53,10 @@ from context_smuggler.services.live_briefing import (
     build_connected_retrieval,
 )
 from context_smuggler.services.retrieval import Retriever
-from context_smuggler.services.validation import validate_briefing_with_safe_summary
+from context_smuggler.services.validation import (
+    BriefingValidationError,
+    validate_briefing_with_safe_summary,
+)
 
 LOGGER = logging.getLogger(__name__)
 ACCESS_TOKEN_EXPIRY_SKEW = timedelta(seconds=60)
@@ -381,7 +384,11 @@ class LiveRuntime:
         retrieval = build_connected_retrieval(event, history, external)
         owner_event_key = f"{user_id}|{event.instance_key}"
         current = self.briefing_repository.current_briefing(owner_event_key)
-        if current is not None and current.source_fingerprint == retrieval.result.fingerprint:
+        if (
+            current is not None
+            and current.source_fingerprint == retrieval.result.fingerprint
+            and not current.model_fallback
+        ):
             return current, retrieval.outcome, False, ()
         if (
             current is not None
@@ -393,18 +400,48 @@ class LiveRuntime:
         version = self.briefing_repository.next_version(owner_event_key)
         job_seed = f"{owner_event_key}|{retrieval.result.fingerprint}|{version}"
         job_id = "live_job_" + hashlib.sha256(job_seed.encode()).hexdigest()[:16]
-        output = await self.synthesizer.synthesize(
-            event=event,
-            retrieval=retrieval.result,
-            job_id=job_id,
-        )
-        validated = validate_briefing_with_safe_summary(
-            output,
-            retrieval.result.evidence,
-            missing_sources=retrieval.result.missing_sources,
-            deterministic_uncertainties=retrieval.deterministic_uncertainties,
-            searched_sources=retrieval.result.searched_sources,
-        )
+        model_fallback = False
+        try:
+            output = await asyncio.wait_for(
+                self.synthesizer.synthesize(
+                    event=event,
+                    retrieval=retrieval.result,
+                    job_id=job_id,
+                ),
+                timeout=self.settings.model_timeout_seconds,
+            )
+            validated = validate_briefing_with_safe_summary(
+                output,
+                retrieval.result.evidence,
+                missing_sources=retrieval.result.missing_sources,
+                deterministic_uncertainties=retrieval.deterministic_uncertainties,
+                searched_sources=retrieval.result.searched_sources,
+            )
+        except (ModelSynthesisError, BriefingValidationError, TimeoutError) as error:
+            model_fallback = True
+            LOGGER.warning("model_synthesis_fallback reason=%s", type(error).__name__)
+            if (
+                current is not None
+                and current.source_fingerprint == retrieval.result.fingerprint
+                and current.model_fallback
+            ):
+                return current, retrieval.outcome, False, ()
+            output = await CalendarOnlySynthesizer().synthesize(
+                event=event,
+                retrieval=retrieval.result,
+                job_id=job_id,
+            )
+            validated = validate_briefing_with_safe_summary(
+                output,
+                retrieval.result.evidence,
+                missing_sources=retrieval.result.missing_sources,
+                deterministic_uncertainties=(
+                    *retrieval.deterministic_uncertainties,
+                    "Gemini synthesis was unavailable, so this version uses a safe "
+                    "Calendar-grounded fallback.",
+                ),
+                searched_sources=retrieval.result.searched_sources,
+            )
         briefing_id = "live_brief_" + hashlib.sha256(job_seed.encode()).hexdigest()[:16]
         record = BriefingRecord(
             briefing_id=briefing_id,
@@ -420,6 +457,7 @@ class LiveRuntime:
             missing_sources=retrieval.result.missing_sources,
             publication_status=PublicationStatus.NOT_ATTEMPTED,
             calendar_description=event.description,
+            model_fallback=model_fallback,
         )
         self.briefing_repository.save_briefing(record)
         return record, retrieval.outcome, False, ()

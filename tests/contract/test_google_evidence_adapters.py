@@ -167,6 +167,30 @@ def test_gmail_search_retries_one_retryable_google_status() -> None:
     assert attempts == len(build_gmail_queries(search_request())) + 1
 
 
+def test_gmail_empty_no_content_response_is_a_successful_empty_search() -> None:
+    connector = GoogleGmailConnector(
+        access_token,
+        transport=httpx.MockTransport(lambda request: httpx.Response(204)),
+    )
+
+    evidence = asyncio.run(connector.search(request=search_request(), limit=2))
+
+    assert evidence == ()
+
+
+def test_gmail_skips_a_message_that_disappears_after_listing() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path.endswith("/users/me/messages"):
+            return httpx.Response(200, json={"messages": [{"id": "gone"}]})
+        return httpx.Response(204)
+
+    connector = GoogleGmailConnector(access_token, transport=httpx.MockTransport(handler))
+
+    evidence = asyncio.run(connector.search(request=search_request(), limit=2))
+
+    assert evidence == ()
+
+
 def test_gmail_html_body_is_sanitized_when_plain_text_is_absent() -> None:
     def handler(request: httpx.Request) -> httpx.Response:
         if request.url.path.endswith("/users/me/messages"):

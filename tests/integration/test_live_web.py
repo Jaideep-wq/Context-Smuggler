@@ -10,6 +10,8 @@ from fastapi import FastAPI
 from httpx import ASGITransport, AsyncClient, Response
 
 from context_smuggler.adapters.calendar_google import CalendarProviderError
+from context_smuggler.agent.schemas import MeetingBriefOutput
+from context_smuggler.agent.synthesis import ModelSynthesisError, Synthesizer
 from context_smuggler.app import create_app
 from context_smuggler.auth.models import (
     AuthorizationRequest,
@@ -43,6 +45,7 @@ from context_smuggler.domain.models import (
 from context_smuggler.domain.ports import CalendarGateway
 from context_smuggler.mock_workspace.scenario import SyntheticWorkspace
 from context_smuggler.services.live_runtime import LiveRuntime
+from context_smuggler.services.retrieval import RetrievalResult
 
 ENCODED_KEY = "MDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDA="
 NOW = datetime(2026, 8, 24, 8, tzinfo=UTC)
@@ -353,6 +356,7 @@ def build_live_test_app(
     *,
     gmail_factory: Callable[[Callable[[], Awaitable[str]]], EvidenceConnector] | None = None,
     drive_factory: Callable[[Callable[[], Awaitable[str]]], EvidenceConnector] | None = None,
+    synthesizer: Synthesizer | None = None,
 ) -> tuple[FastAPI, FakeOAuth]:
     settings = live_settings()
     oauth = FakeOAuth()
@@ -363,9 +367,22 @@ def build_live_test_app(
         calendar_factory=lambda access_token: calendar_type(access_token, event),
         gmail_factory=gmail_factory,
         drive_factory=drive_factory,
+        synthesizer=synthesizer,
         now=lambda: NOW,
     )
     return create_app(settings, live_runtime=runtime), oauth
+
+
+class FailingSynthesizer:
+    async def synthesize(
+        self,
+        *,
+        event: CalendarEvent,
+        retrieval: RetrievalResult,
+        job_id: str,
+    ) -> MeetingBriefOutput:
+        del event, retrieval, job_id
+        raise ModelSynthesisError("synthetic model failure")
 
 
 async def connect(client: AsyncClient, *, code: str) -> Response:
@@ -842,6 +859,28 @@ def test_google_access_token_is_reused_across_calendar_gmail_and_drive() -> None
     oauth = asyncio.run(exercise())
 
     assert oauth.refresh_calls == 0
+
+
+def test_model_failure_returns_a_retryable_calendar_grounded_fallback() -> None:
+    async def exercise() -> tuple[Response, Response, LiveRuntime]:
+        application, _ = build_live_test_app(synthesizer=FailingSynthesizer())
+        transport = ASGITransport(app=application)
+        async with AsyncClient(transport=transport, base_url="http://test") as client:
+            callback = await connect(client, code="owner")
+            app_page = await client.get(callback.headers["location"])
+            event_ref = event_ref_for(app_page, "Apollo Launch Review")
+            first = await client.get(f"/app/events/{event_ref}")
+            second = await client.get(f"/app/events/{event_ref}")
+        return first, second, cast(LiveRuntime, application.state.runtime)
+
+    first, second, runtime = asyncio.run(exercise())
+    briefings = tuple(runtime.briefing_repository.briefings_by_id.values())
+
+    assert first.status_code == 200
+    assert second.status_code == 200
+    assert "Gemini synthesis was unavailable" in first.text
+    assert len(briefings) == 1
+    assert briefings[0].model_fallback is True
 
 
 def test_transient_context_provider_failure_degrades_only_that_source() -> None:

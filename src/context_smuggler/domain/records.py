@@ -75,6 +75,7 @@ class BriefingRecord:
     missing_sources: tuple[EvidenceSource, ...]
     publication_status: PublicationStatus
     calendar_description: str
+    model_fallback: bool = False
 
     @property
     def is_partially_complete(self) -> bool:

@@ -341,6 +341,28 @@ def test_unrelated_required_claim_is_rejected() -> None:
         validate_briefing(unsupported, result.evidence)
 
 
+def test_live_validation_repairs_one_unsupported_required_section() -> None:
+    _, result, output = asyncio.run(retrieval_fixture())
+    unsupported = output.model_copy(
+        update={
+            "talking_points": (
+                Claim(
+                    text="Discuss an unrelated cancelled finance event.",
+                    evidence_ids=("cal_current_event",),
+                    confidence=Confidence.HIGH,
+                ),
+            )
+        }
+    )
+
+    validated = validate_briefing_with_safe_summary(unsupported, result.evidence)
+
+    assert validated.output.talking_points[0].text.startswith(
+        "Review the available Calendar details for"
+    )
+    assert validated.output.decisions == output.decisions
+
+
 @pytest.mark.parametrize(
     ("summary", "message"),
     [
