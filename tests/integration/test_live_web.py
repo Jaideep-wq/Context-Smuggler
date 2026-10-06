@@ -273,6 +273,12 @@ class FakeCalendar(CalendarGateway):
         )
 
 
+class StableCalendar(FakeCalendar):
+    async def get_event(self, event_id: str) -> CalendarEvent:
+        assert await self.access_token()
+        return next(event for event in self._events() if event.event_id == event_id)
+
+
 @dataclass(frozen=True, slots=True)
 class StaticEvidenceConnector:
     source: EvidenceSource
@@ -286,6 +292,24 @@ class StaticEvidenceConnector:
         limit: int,
     ) -> tuple[EvidenceRecord, ...]:
         assert request.terms
+        return (self.record,)[:limit]
+
+
+@dataclass(slots=True)
+class CountingEvidenceConnector:
+    source: EvidenceSource
+    provider: SourceProvider
+    record: EvidenceRecord
+    search_calls: int = 0
+
+    async def search(
+        self,
+        *,
+        request: EvidenceSearchRequest,
+        limit: int,
+    ) -> tuple[EvidenceRecord, ...]:
+        assert request.terms
+        self.search_calls += 1
         return (self.record,)[:limit]
 
 
@@ -374,6 +398,9 @@ def build_live_test_app(
 
 
 class FailingSynthesizer:
+    def __init__(self) -> None:
+        self.calls = 0
+
     async def synthesize(
         self,
         *,
@@ -382,6 +409,7 @@ class FailingSynthesizer:
         job_id: str,
     ) -> MeetingBriefOutput:
         del event, retrieval, job_id
+        self.calls += 1
         raise ModelSynthesisError("synthetic model failure")
 
 
@@ -861,9 +889,69 @@ def test_google_access_token_is_reused_across_calendar_gmail_and_drive() -> None
     assert oauth.refresh_calls == 0
 
 
-def test_model_failure_returns_a_retryable_calendar_grounded_fallback() -> None:
-    async def exercise() -> tuple[Response, Response, LiveRuntime]:
-        application, _ = build_live_test_app(synthesizer=FailingSynthesizer())
+def test_unchanged_prepared_context_is_cached_until_manual_refresh() -> None:
+    gmail = CountingEvidenceConnector(
+        EvidenceSource.GMAIL,
+        SourceProvider.GMAIL,
+        EvidenceRecord(
+            evidence_id="gmail_cached_briefing",
+            source=EvidenceSource.GMAIL,
+            title="Apollo launch update",
+            excerpt="The phased rollout remains approved.",
+            occurred_at=NOW - timedelta(days=2),
+            source_url="https://mail.google.com/mail/u/0/#all/cached-briefing",
+        ),
+    )
+    drive = CountingEvidenceConnector(
+        EvidenceSource.DRIVE,
+        SourceProvider.DRIVE,
+        EvidenceRecord(
+            evidence_id="drive_cached_briefing",
+            source=EvidenceSource.DRIVE,
+            title="Apollo launch brief",
+            excerpt="The support handoff remains open.",
+            occurred_at=NOW - timedelta(days=1),
+            source_url="https://drive.google.com/open?id=cached-briefing",
+        ),
+    )
+
+    async def exercise() -> tuple[Response, Response, Response, tuple[int, int], tuple[int, int]]:
+        application, _ = build_live_test_app(
+            StableCalendar,
+            gmail_factory=lambda token: gmail,
+            drive_factory=lambda token: drive,
+        )
+        transport = ASGITransport(app=application)
+        async with AsyncClient(transport=transport, base_url="http://test") as client:
+            callback = await connect(client, code="owner")
+            app_page = await client.get(callback.headers["location"])
+            event_ref = event_ref_for(app_page, "Apollo Launch Review")
+            first = await client.get(f"/app/events/{event_ref}")
+            await client.get("/app")
+            second = await client.get(f"/app/events/{event_ref}")
+            calls_after_reopen = gmail.search_calls, drive.search_calls
+            refresh = await client.post(
+                f"/app/events/{event_ref}/refresh",
+                data={"csrf_token": csrf_from(second)},
+                follow_redirects=False,
+            )
+            refreshed = await client.get(refresh.headers["location"])
+            calls_after_refresh = gmail.search_calls, drive.search_calls
+        return first, second, refreshed, calls_after_reopen, calls_after_refresh
+
+    first, second, refreshed, calls_after_reopen, calls_after_refresh = asyncio.run(exercise())
+
+    assert first.status_code == 200
+    assert second.status_code == 200
+    assert refreshed.status_code == 200
+    assert calls_after_reopen == (1, 1)
+    assert calls_after_refresh == (2, 2)
+
+
+def test_model_fallback_is_cached_until_an_explicit_refresh() -> None:
+    async def exercise() -> tuple[Response, Response, Response, LiveRuntime, int]:
+        synthesizer = FailingSynthesizer()
+        application, _ = build_live_test_app(synthesizer=synthesizer)
         transport = ASGITransport(app=application)
         async with AsyncClient(transport=transport, base_url="http://test") as client:
             callback = await connect(client, code="owner")
@@ -871,14 +959,29 @@ def test_model_failure_returns_a_retryable_calendar_grounded_fallback() -> None:
             event_ref = event_ref_for(app_page, "Apollo Launch Review")
             first = await client.get(f"/app/events/{event_ref}")
             second = await client.get(f"/app/events/{event_ref}")
-        return first, second, cast(LiveRuntime, application.state.runtime)
+            assert synthesizer.calls == 1
+            refresh = await client.post(
+                f"/app/events/{event_ref}/refresh",
+                data={"csrf_token": csrf_from(second)},
+                follow_redirects=False,
+            )
+            refreshed = await client.get(refresh.headers["location"])
+        return (
+            first,
+            second,
+            refreshed,
+            cast(LiveRuntime, application.state.runtime),
+            synthesizer.calls,
+        )
 
-    first, second, runtime = asyncio.run(exercise())
+    first, second, refreshed, runtime, synthesis_calls = asyncio.run(exercise())
     briefings = tuple(runtime.briefing_repository.briefings_by_id.values())
 
     assert first.status_code == 200
     assert second.status_code == 200
+    assert refreshed.status_code == 200
     assert "Gemini synthesis was unavailable" in first.text
+    assert synthesis_calls == 2
     assert len(briefings) == 1
     assert briefings[0].model_fallback is True
 
@@ -976,7 +1079,12 @@ def test_transient_refresh_keeps_last_complete_briefing_visible_as_stale() -> No
             event_ref = event_ref_for(app_page, "Apollo Launch Review")
             complete_page = await client.get(f"/app/events/{event_ref}")
             gmail.unavailable = True
-            stale_page = await client.get(f"/app/events/{event_ref}")
+            refresh = await client.post(
+                f"/app/events/{event_ref}/refresh",
+                data={"csrf_token": csrf_from(complete_page)},
+                follow_redirects=False,
+            )
+            stale_page = await client.get(refresh.headers["location"])
         return complete_page, stale_page, cast(LiveRuntime, application.state.runtime)
 
     complete_page, stale_page, runtime = asyncio.run(exercise())

@@ -1,16 +1,25 @@
 """Application composition root."""
 
+import logging
+
 from context_smuggler.adapters.calendar_google import GoogleCalendarAdapter
 from context_smuggler.adapters.google_evidence import (
     GoogleDriveConnector,
     GoogleGmailConnector,
 )
-from context_smuggler.agent.synthesis import AdkGeminiSynthesizer
+from context_smuggler.agent.readiness import check_gemini_readiness
+from context_smuggler.agent.synthesis import (
+    AdkGeminiSynthesizer,
+    Synthesizer,
+    UnavailableSynthesizer,
+)
 from context_smuggler.auth.oauth import GoogleOAuthClient
 from context_smuggler.config import Settings
 from context_smuggler.mock_workspace.providers import MockProviderSet, build_mock_providers
 from context_smuggler.services.live_briefing import CalendarOnlySynthesizer
 from context_smuggler.services.live_runtime import LiveRuntime
+
+LOGGER = logging.getLogger(__name__)
 
 
 class LiveProvidersNotConfigured(RuntimeError):
@@ -39,11 +48,19 @@ def build_live_runtime(settings: Settings) -> LiveRuntime:
         client_id=settings.google_oauth_client_id.get_secret_value(),
         client_secret=settings.google_oauth_client_secret.get_secret_value(),
     )
-    synthesizer = (
-        AdkGeminiSynthesizer(settings)
-        if settings.model_mode == "adk"
-        else CalendarOnlySynthesizer()
-    )
+    synthesizer: Synthesizer
+    if settings.model_mode == "adk":
+        readiness = check_gemini_readiness(settings)
+        if readiness.ready:
+            synthesizer = AdkGeminiSynthesizer(settings)
+        else:
+            LOGGER.warning(
+                "gemini_readiness_failed issues=%s",
+                ",".join(readiness.issues),
+            )
+            synthesizer = UnavailableSynthesizer()
+    else:
+        synthesizer = CalendarOnlySynthesizer()
     return LiveRuntime(
         settings,
         oauth=oauth,

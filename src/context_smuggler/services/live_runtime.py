@@ -275,15 +275,33 @@ class LiveRuntime:
             raise ReauthorizationRequired("Google Calendar must be reconnected") from error
         except (CalendarProviderError, OAuthError) as error:
             raise LiveSourceUnavailable("Google Calendar is temporarily unavailable") from error
+        previous_by_instance = {
+            candidate.event.instance_key: candidate
+            for candidate in self._events_by_owner.get(user_id, {}).values()
+        }
         owner_events: dict[str, LiveEventView] = {}
         for event in events:
             event_ref = self._event_ref(user_id, event.instance_key)
-            owner_events[event_ref] = LiveEventView(
-                event_ref=event_ref,
-                owner_id=user_id,
-                event=event,
-                eligibility=classify_event(event),
-            )
+            previous = previous_by_instance.get(event.instance_key)
+            if previous is not None and _same_event_revision(previous.event, event):
+                owner_events[event_ref] = LiveEventView(
+                    event_ref=event_ref,
+                    owner_id=user_id,
+                    event=event,
+                    eligibility=previous.eligibility,
+                    history=previous.history,
+                    briefing=previous.briefing,
+                    context_outcome=previous.context_outcome,
+                    briefing_is_stale=previous.briefing_is_stale,
+                    refresh_missing_sources=previous.refresh_missing_sources,
+                )
+            else:
+                owner_events[event_ref] = LiveEventView(
+                    event_ref=event_ref,
+                    owner_id=user_id,
+                    event=event,
+                    eligibility=classify_event(event),
+                )
         self._events_by_owner[user_id] = owner_events
         return tuple(sorted(owner_events.values(), key=lambda candidate: candidate.event.start_at))
 
@@ -296,6 +314,8 @@ class LiveRuntime:
     ) -> LiveEventView | None:
         view = self._events_by_owner.get(user_id, {}).get(event_ref)
         if view is None or not include_history:
+            return view
+        if view.briefing is not None:
             return view
         calendar = self._calendar(user_id)
         try:
@@ -639,3 +659,11 @@ def _briefing_event_evidence_matches(
         latest.excerpt,
         latest.revision,
     )
+
+
+def _same_event_revision(previous: CalendarEvent, latest: CalendarEvent) -> bool:
+    """Keep prepared views only while Calendar reports the same event revision."""
+
+    if previous.etag is not None and latest.etag is not None:
+        return previous.etag == latest.etag
+    return previous == latest

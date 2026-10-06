@@ -54,6 +54,20 @@ class Synthesizer(Protocol):
         """Create one structured brief from the exact evidence packet."""
 
 
+class UnavailableSynthesizer:
+    """Fail immediately when the configured live model cannot authenticate."""
+
+    async def synthesize(
+        self,
+        *,
+        event: CalendarEvent,
+        retrieval: RetrievalResult,
+        job_id: str,
+    ) -> MeetingBriefOutput:
+        del event, retrieval, job_id
+        raise ModelSynthesisError("Gemini credentials are unavailable")
+
+
 def build_adk_app(settings: Settings) -> App:
     if not settings.google_cloud_project:
         raise ValueError("Google Cloud project is required to build the ADK Vertex agent")
