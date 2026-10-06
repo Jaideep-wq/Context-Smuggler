@@ -2,6 +2,8 @@ from pathlib import Path
 
 import pytest
 
+from context_smuggler.agent.readiness import GeminiReadiness
+from context_smuggler.agent.synthesis import AdkGeminiSynthesizer, UnavailableSynthesizer
 from context_smuggler.composition import build_live_runtime, build_providers
 from context_smuggler.config import Settings
 from context_smuggler.services.live_runtime import LiveRuntime
@@ -36,6 +38,70 @@ def test_live_mode_builds_without_contacting_google() -> None:
     runtime = build_live_runtime(settings)
 
     assert isinstance(runtime, LiveRuntime)
+
+
+def test_live_adk_mode_uses_fast_fallback_when_adc_is_missing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    settings = Settings.model_validate(
+        {
+            "MOCK_MODE": False,
+            "MODEL_MODE": "adk",
+            "GOOGLE_CLOUD_PROJECT": "synthetic-project",
+            "GOOGLE_OAUTH_CLIENT_ID": "test-client",
+            "GOOGLE_OAUTH_CLIENT_SECRET": "test-secret",
+            "SESSION_SECRET": "test-session-secret",
+            "TOKEN_ENCRYPTION_KEY": "MDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDA=",
+        }
+    )
+    monkeypatch.setattr(
+        "context_smuggler.composition.check_gemini_readiness",
+        lambda configured: GeminiReadiness(
+            ready=False,
+            model_mode=configured.model_mode,
+            model=configured.gemini_model,
+            location=configured.google_cloud_location,
+            project_configured=True,
+            adc_available=False,
+            issues=("Application Default Credentials were not found",),
+        ),
+    )
+
+    runtime = build_live_runtime(settings)
+
+    assert isinstance(runtime.synthesizer, UnavailableSynthesizer)
+
+
+def test_live_adk_mode_builds_gemini_when_adc_is_ready(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    settings = Settings.model_validate(
+        {
+            "MOCK_MODE": False,
+            "MODEL_MODE": "adk",
+            "GOOGLE_CLOUD_PROJECT": "synthetic-project",
+            "GOOGLE_OAUTH_CLIENT_ID": "test-client",
+            "GOOGLE_OAUTH_CLIENT_SECRET": "test-secret",
+            "SESSION_SECRET": "test-session-secret",
+            "TOKEN_ENCRYPTION_KEY": "MDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDA=",
+        }
+    )
+    monkeypatch.setattr(
+        "context_smuggler.composition.check_gemini_readiness",
+        lambda configured: GeminiReadiness(
+            ready=True,
+            model_mode=configured.model_mode,
+            model=configured.gemini_model,
+            location=configured.google_cloud_location,
+            project_configured=True,
+            adc_available=True,
+            issues=(),
+        ),
+    )
+
+    runtime = build_live_runtime(settings)
+
+    assert isinstance(runtime.synthesizer, AdkGeminiSynthesizer)
 
 
 def test_manifest_stays_inside_repository() -> None:

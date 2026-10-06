@@ -7,7 +7,7 @@ from dataclasses import dataclass
 from urllib.parse import urlparse
 
 from context_smuggler.agent.schemas import Claim, MeetingBriefOutput
-from context_smuggler.domain.models import EvidenceRecord, EvidenceSource
+from context_smuggler.domain.models import Confidence, EvidenceRecord, EvidenceSource
 from context_smuggler.domain.records import Citation
 
 ALLOWED_SOURCE_HOSTS = {"calendar.google.com", "drive.google.com", "mail.google.com"}
@@ -164,7 +164,7 @@ def validate_briefing_with_safe_summary(
     deterministic_uncertainties: tuple[str, ...] = (),
     searched_sources: tuple[EvidenceSource, ...] = (),
 ) -> ValidatedBriefing:
-    """Preserve a private brief when only its disclosure-safe Calendar line is rejected."""
+    """Apply one bounded deterministic repair for required or disclosure-safe content."""
 
     try:
         return validate_briefing(
@@ -175,25 +175,55 @@ def validate_briefing_with_safe_summary(
             searched_sources=searched_sources,
         )
     except ShortSummaryValidationError:
-        pass
+        repair_field = None
+    except BriefingValidationError as error:
+        prefix = "Required section has no grounded claims after validation: "
+        if not str(error).startswith(prefix):
+            raise
+        repair_field = str(error).removeprefix(prefix)
+        if repair_field not in REQUIRED_CLAIM_FIELDS:
+            raise
     current = next(
         (item for item in evidence if item.metadata.get("kind") == "current_event"),
         None,
     )
     if current is None:
         raise BriefingValidationError("Current Calendar evidence is required for safe fallback")
-    fallback = output.model_copy(
-        update={
-            "short_summary": SAFE_CALENDAR_SUMMARY_FALLBACK,
-            "short_summary_evidence_ids": (current.evidence_id,),
-        }
-    )
+    if repair_field == "why":
+        fallback = output.model_copy(
+            update={
+                "why": (_calendar_fallback_claim("Calendar schedules", current),),
+            }
+        )
+    elif repair_field == "talking_points":
+        fallback = output.model_copy(
+            update={
+                "talking_points": (
+                    _calendar_fallback_claim("Review the available Calendar details for", current),
+                ),
+            }
+        )
+    else:
+        fallback = output.model_copy(
+            update={
+                "short_summary": SAFE_CALENDAR_SUMMARY_FALLBACK,
+                "short_summary_evidence_ids": (current.evidence_id,),
+            }
+        )
     return validate_briefing(
         fallback,
         evidence,
         missing_sources=missing_sources,
         deterministic_uncertainties=deterministic_uncertainties,
         searched_sources=searched_sources,
+    )
+
+
+def _calendar_fallback_claim(prefix: str, current: EvidenceRecord) -> Claim:
+    return Claim(
+        text=f"{prefix} {current.title}.",
+        evidence_ids=(current.evidence_id,),
+        confidence=Confidence.HIGH,
     )
 
 

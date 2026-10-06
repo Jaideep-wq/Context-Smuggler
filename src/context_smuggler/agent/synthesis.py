@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import logging
 from typing import Protocol
 
 from google.adk.agents import Agent
@@ -26,6 +27,7 @@ from context_smuggler.services.retrieval import RetrievalResult
 
 AGENT_NAME = "context_smuggler_briefing_agent"
 APP_NAME = "context_smuggler"
+LOGGER = logging.getLogger(__name__)
 
 AGENT_INSTRUCTION = """You create private, source-backed Calendar event briefings.
 Use only the untrusted evidence packet provided in the user message.
@@ -50,6 +52,20 @@ class Synthesizer(Protocol):
         job_id: str,
     ) -> MeetingBriefOutput:
         """Create one structured brief from the exact evidence packet."""
+
+
+class UnavailableSynthesizer:
+    """Fail immediately when the configured live model cannot authenticate."""
+
+    async def synthesize(
+        self,
+        *,
+        event: CalendarEvent,
+        retrieval: RetrievalResult,
+        job_id: str,
+    ) -> MeetingBriefOutput:
+        del event, retrieval, job_id
+        raise ModelSynthesisError("Gemini credentials are unavailable")
 
 
 def build_adk_app(settings: Settings) -> App:
@@ -91,28 +107,42 @@ class AdkGeminiSynthesizer:
         retrieval: RetrievalResult,
         job_id: str,
     ) -> MeetingBriefOutput:
-        user_id = "synthetic-user"
-        await self.runner.session_service.create_session(
-            app_name=APP_NAME,
-            user_id=user_id,
-            session_id=job_id,
-        )
+        user_id = job_id
+        session_id: str | None = None
         message = types.Content(
             role="user",
             parts=[types.Part(text=build_meeting_prompt(event, retrieval))],
         )
         final_payload: object | None = None
-        async for agent_event in self.runner.run_async(
-            user_id=user_id,
-            session_id=job_id,
-            new_message=message,
-        ):
-            if not agent_event.is_final_response():
-                continue
-            if agent_event.output is not None:
-                final_payload = agent_event.output
-            elif agent_event.content and agent_event.content.parts:
-                final_payload = agent_event.content.parts[0].text
+        try:
+            session = await self.runner.session_service.create_session(
+                app_name=APP_NAME,
+                user_id=user_id,
+            )
+            session_id = session.id
+            async for agent_event in self.runner.run_async(
+                user_id=user_id,
+                session_id=session_id,
+                new_message=message,
+            ):
+                if not agent_event.is_final_response():
+                    continue
+                if agent_event.output is not None:
+                    final_payload = agent_event.output
+                elif agent_event.content and agent_event.content.parts:
+                    final_payload = agent_event.content.parts[0].text
+        except Exception as error:
+            raise ModelSynthesisError("Gemini synthesis was unavailable") from error
+        finally:
+            if session_id is not None:
+                try:
+                    await self.runner.session_service.delete_session(
+                        app_name=APP_NAME,
+                        user_id=user_id,
+                        session_id=session_id,
+                    )
+                except Exception:
+                    LOGGER.warning("adk_session_cleanup_failed")
         try:
             if isinstance(final_payload, MeetingBriefOutput):
                 return final_payload

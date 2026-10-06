@@ -55,6 +55,32 @@ class StaticConnector:
         return self.records[:limit]
 
 
+class ConcurrentProbeConnector:
+    def __init__(
+        self,
+        source: EvidenceSource,
+        provider: SourceProvider,
+        started: set[EvidenceSource],
+        expected: set[EvidenceSource],
+    ) -> None:
+        self.source = source
+        self.provider = provider
+        self.started = started
+        self.expected = expected
+
+    async def search(
+        self,
+        *,
+        request: EvidenceSearchRequest,
+        limit: int,
+    ) -> tuple[EvidenceRecord, ...]:
+        del request, limit
+        self.started.add(self.source)
+        await asyncio.sleep(0)
+        assert self.started == self.expected
+        return ()
+
+
 async def retrieval_fixture() -> tuple[SyntheticWorkspace, RetrievalResult, MeetingBriefOutput]:
     workspace = SyntheticWorkspace.load(
         build_providers(Settings.model_validate({"MOCK_MODE": True})).manifest_path
@@ -241,6 +267,35 @@ def test_relevance_matches_complete_tokens_not_substrings() -> None:
     assert result.diagnostics.irrelevant_count == 1
 
 
+def test_retrieval_searches_independent_sources_concurrently() -> None:
+    workspace = SyntheticWorkspace.load(
+        build_providers(Settings.model_validate({"MOCK_MODE": True})).manifest_path
+    )
+    started: set[EvidenceSource] = set()
+    expected = {EvidenceSource.GMAIL, EvidenceSource.DRIVE}
+    registry = ConnectorRegistry(
+        (
+            ConcurrentProbeConnector(
+                EvidenceSource.GMAIL,
+                SourceProvider.GMAIL,
+                started,
+                expected,
+            ),
+            ConcurrentProbeConnector(
+                EvidenceSource.DRIVE,
+                SourceProvider.DRIVE,
+                started,
+                expected,
+            ),
+        )
+    )
+
+    result = asyncio.run(Retriever(registry).retrieve(workspace.event))
+
+    assert started == expected
+    assert result.searched_sources == (EvidenceSource.GMAIL, EvidenceSource.DRIVE)
+
+
 def test_partial_source_failure_is_visible_and_excluded() -> None:
     workspace = SyntheticWorkspace.load(
         build_providers(Settings.model_validate({"MOCK_MODE": True})).manifest_path
@@ -339,6 +394,28 @@ def test_unrelated_required_claim_is_rejected() -> None:
 
     with pytest.raises(BriefingValidationError, match="no grounded claims"):
         validate_briefing(unsupported, result.evidence)
+
+
+def test_live_validation_repairs_one_unsupported_required_section() -> None:
+    _, result, output = asyncio.run(retrieval_fixture())
+    unsupported = output.model_copy(
+        update={
+            "talking_points": (
+                Claim(
+                    text="Discuss an unrelated cancelled finance event.",
+                    evidence_ids=("cal_current_event",),
+                    confidence=Confidence.HIGH,
+                ),
+            )
+        }
+    )
+
+    validated = validate_briefing_with_safe_summary(unsupported, result.evidence)
+
+    assert validated.output.talking_points[0].text.startswith(
+        "Review the available Calendar details for"
+    )
+    assert validated.output.decisions == output.decisions
 
 
 @pytest.mark.parametrize(

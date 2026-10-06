@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import logging
 from collections.abc import Awaitable, Callable
@@ -13,7 +14,7 @@ from context_smuggler.adapters.calendar_google import (
     CalendarAuthorizationError,
     CalendarProviderError,
 )
-from context_smuggler.agent.synthesis import Synthesizer
+from context_smuggler.agent.synthesis import ModelSynthesisError, Synthesizer
 from context_smuggler.auth.crypto import EncryptedToken, TokenCipher, TokenDecryptionError
 from context_smuggler.auth.models import (
     AuthorizationRequest,
@@ -52,9 +53,13 @@ from context_smuggler.services.live_briefing import (
     build_connected_retrieval,
 )
 from context_smuggler.services.retrieval import Retriever
-from context_smuggler.services.validation import validate_briefing_with_safe_summary
+from context_smuggler.services.validation import (
+    BriefingValidationError,
+    validate_briefing_with_safe_summary,
+)
 
 LOGGER = logging.getLogger(__name__)
+ACCESS_TOKEN_EXPIRY_SKEW = timedelta(seconds=60)
 
 
 class OAuthGateway(Protocol):
@@ -104,6 +109,14 @@ class LiveEventView:
     refresh_missing_sources: tuple[EvidenceSource, ...] = ()
 
 
+@dataclass(frozen=True, slots=True)
+class CachedAccessToken:
+    """An owner-bound Google access token kept only in process memory."""
+
+    value: str
+    expires_at: datetime
+
+
 class LiveRuntime:
     def __init__(
         self,
@@ -137,6 +150,8 @@ class LiveRuntime:
         )
         self._now = now or (lambda: datetime.now(UTC))
         self._events_by_owner: dict[str, dict[str, LiveEventView]] = {}
+        self._access_tokens_by_owner: dict[str, CachedAccessToken] = {}
+        self._access_token_locks: dict[str, asyncio.Lock] = {}
 
     def begin_oauth(self, *, context_source: EvidenceSource | None = None) -> AuthorizationRequest:
         del context_source
@@ -228,6 +243,7 @@ class LiveRuntime:
                 granted_at=now,
             )
         )
+        self._cache_access_token(user_id, result.tokens, now=now)
         return user
 
     async def disconnect(self, user_id: str) -> None:
@@ -241,6 +257,8 @@ class LiveRuntime:
                 await self.oauth.revoke(refresh_token)
         self.repository.disconnect(user_id)
         self._events_by_owner.pop(user_id, None)
+        self._access_tokens_by_owner.pop(user_id, None)
+        self._access_token_locks.pop(user_id, None)
 
     async def discover_events(self, user_id: str) -> tuple[LiveEventView, ...]:
         calendar = self._calendar(user_id)
@@ -257,15 +275,33 @@ class LiveRuntime:
             raise ReauthorizationRequired("Google Calendar must be reconnected") from error
         except (CalendarProviderError, OAuthError) as error:
             raise LiveSourceUnavailable("Google Calendar is temporarily unavailable") from error
+        previous_by_instance = {
+            candidate.event.instance_key: candidate
+            for candidate in self._events_by_owner.get(user_id, {}).values()
+        }
         owner_events: dict[str, LiveEventView] = {}
         for event in events:
             event_ref = self._event_ref(user_id, event.instance_key)
-            owner_events[event_ref] = LiveEventView(
-                event_ref=event_ref,
-                owner_id=user_id,
-                event=event,
-                eligibility=classify_event(event),
-            )
+            previous = previous_by_instance.get(event.instance_key)
+            if previous is not None and _same_event_revision(previous.event, event):
+                owner_events[event_ref] = LiveEventView(
+                    event_ref=event_ref,
+                    owner_id=user_id,
+                    event=event,
+                    eligibility=previous.eligibility,
+                    history=previous.history,
+                    briefing=previous.briefing,
+                    context_outcome=previous.context_outcome,
+                    briefing_is_stale=previous.briefing_is_stale,
+                    refresh_missing_sources=previous.refresh_missing_sources,
+                )
+            else:
+                owner_events[event_ref] = LiveEventView(
+                    event_ref=event_ref,
+                    owner_id=user_id,
+                    event=event,
+                    eligibility=classify_event(event),
+                )
         self._events_by_owner[user_id] = owner_events
         return tuple(sorted(owner_events.values(), key=lambda candidate: candidate.event.start_at))
 
@@ -278,6 +314,8 @@ class LiveRuntime:
     ) -> LiveEventView | None:
         view = self._events_by_owner.get(user_id, {}).get(event_ref)
         if view is None or not include_history:
+            return view
+        if view.briefing is not None:
             return view
         calendar = self._calendar(user_id)
         try:
@@ -366,7 +404,11 @@ class LiveRuntime:
         retrieval = build_connected_retrieval(event, history, external)
         owner_event_key = f"{user_id}|{event.instance_key}"
         current = self.briefing_repository.current_briefing(owner_event_key)
-        if current is not None and current.source_fingerprint == retrieval.result.fingerprint:
+        if (
+            current is not None
+            and current.source_fingerprint == retrieval.result.fingerprint
+            and not current.model_fallback
+        ):
             return current, retrieval.outcome, False, ()
         if (
             current is not None
@@ -378,18 +420,48 @@ class LiveRuntime:
         version = self.briefing_repository.next_version(owner_event_key)
         job_seed = f"{owner_event_key}|{retrieval.result.fingerprint}|{version}"
         job_id = "live_job_" + hashlib.sha256(job_seed.encode()).hexdigest()[:16]
-        output = await self.synthesizer.synthesize(
-            event=event,
-            retrieval=retrieval.result,
-            job_id=job_id,
-        )
-        validated = validate_briefing_with_safe_summary(
-            output,
-            retrieval.result.evidence,
-            missing_sources=retrieval.result.missing_sources,
-            deterministic_uncertainties=retrieval.deterministic_uncertainties,
-            searched_sources=retrieval.result.searched_sources,
-        )
+        model_fallback = False
+        try:
+            output = await asyncio.wait_for(
+                self.synthesizer.synthesize(
+                    event=event,
+                    retrieval=retrieval.result,
+                    job_id=job_id,
+                ),
+                timeout=self.settings.model_timeout_seconds,
+            )
+            validated = validate_briefing_with_safe_summary(
+                output,
+                retrieval.result.evidence,
+                missing_sources=retrieval.result.missing_sources,
+                deterministic_uncertainties=retrieval.deterministic_uncertainties,
+                searched_sources=retrieval.result.searched_sources,
+            )
+        except (ModelSynthesisError, BriefingValidationError, TimeoutError) as error:
+            model_fallback = True
+            LOGGER.warning("model_synthesis_fallback reason=%s", type(error).__name__)
+            if (
+                current is not None
+                and current.source_fingerprint == retrieval.result.fingerprint
+                and current.model_fallback
+            ):
+                return current, retrieval.outcome, False, ()
+            output = await CalendarOnlySynthesizer().synthesize(
+                event=event,
+                retrieval=retrieval.result,
+                job_id=job_id,
+            )
+            validated = validate_briefing_with_safe_summary(
+                output,
+                retrieval.result.evidence,
+                missing_sources=retrieval.result.missing_sources,
+                deterministic_uncertainties=(
+                    *retrieval.deterministic_uncertainties,
+                    "Gemini synthesis was unavailable, so this version uses a safe "
+                    "Calendar-grounded fallback.",
+                ),
+                searched_sources=retrieval.result.searched_sources,
+            )
         briefing_id = "live_brief_" + hashlib.sha256(job_seed.encode()).hexdigest()[:16]
         record = BriefingRecord(
             briefing_id=briefing_id,
@@ -405,6 +477,7 @@ class LiveRuntime:
             missing_sources=retrieval.result.missing_sources,
             publication_status=PublicationStatus.NOT_ATTEMPTED,
             calendar_description=event.description,
+            model_fallback=model_fallback,
         )
         self.briefing_repository.save_briefing(record)
         return record, retrieval.outcome, False, ()
@@ -469,14 +542,50 @@ class LiveRuntime:
         refresh_token = self._decrypt_connection(connection)
 
         async def access_token() -> str:
-            try:
-                refreshed = await self.oauth.refresh(refresh_token)
-            except ReauthorizationRequired:
-                self.repository.mark_reauthorization_required(user_id, "invalid_grant")
-                raise
-            return refreshed.access_token
+            cached = self._valid_cached_access_token(user_id)
+            if cached is not None:
+                return cached
+            lock = self._access_token_locks.setdefault(user_id, asyncio.Lock())
+            async with lock:
+                cached = self._valid_cached_access_token(user_id)
+                if cached is not None:
+                    return cached
+                try:
+                    refreshed = await self.oauth.refresh(refresh_token)
+                except ReauthorizationRequired:
+                    self._access_tokens_by_owner.pop(user_id, None)
+                    self.repository.mark_reauthorization_required(user_id, "invalid_grant")
+                    raise
+                self._cache_access_token(user_id, refreshed)
+                return refreshed.access_token
 
         return access_token
+
+    def _valid_cached_access_token(self, user_id: str) -> str | None:
+        cached = self._access_tokens_by_owner.get(user_id)
+        if cached is None:
+            return None
+        if cached.expires_at <= self._now():
+            self._access_tokens_by_owner.pop(user_id, None)
+            return None
+        return cached.value
+
+    def _cache_access_token(
+        self,
+        user_id: str,
+        tokens: OAuthTokens,
+        *,
+        now: datetime | None = None,
+    ) -> None:
+        lifetime = timedelta(seconds=max(tokens.expires_in, 0)) - ACCESS_TOKEN_EXPIRY_SKEW
+        if lifetime <= timedelta(0):
+            self._access_tokens_by_owner.pop(user_id, None)
+            return
+        issued_at = now or self._now()
+        self._access_tokens_by_owner[user_id] = CachedAccessToken(
+            value=tokens.access_token,
+            expires_at=issued_at + lifetime,
+        )
 
     def _context_access_token(
         self,
@@ -550,3 +659,11 @@ def _briefing_event_evidence_matches(
         latest.excerpt,
         latest.revision,
     )
+
+
+def _same_event_revision(previous: CalendarEvent, latest: CalendarEvent) -> bool:
+    """Keep prepared views only while Calendar reports the same event revision."""
+
+    if previous.etag is not None and latest.etag is not None:
+        return previous.etag == latest.etag
+    return previous == latest

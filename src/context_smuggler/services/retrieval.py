@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import html
 import logging
@@ -17,6 +18,7 @@ from context_smuggler.domain.calendar_block import (
 )
 from context_smuggler.domain.connectors import (
     ConnectorRegistry,
+    EvidenceConnector,
     EvidenceSearchRequest,
     SourceUnavailable,
 )
@@ -106,14 +108,24 @@ class Retriever:
             recurring_event_id=signals.recurring_event_id,
             attachment_refs=event.attachments[:10],
         )
+
+        async def search_connector(
+            connector: EvidenceConnector,
+        ) -> tuple[tuple[EvidenceRecord, ...], SourceUnavailable | None]:
+            try:
+                records = await connector.search(request=request, limit=self.per_source_limit)
+                return tuple(records), None
+            except SourceUnavailable as error:
+                return (), error
+
+        outcomes = await asyncio.gather(
+            *(search_connector(connector) for connector in self.connectors)
+        )
         candidates: list[EvidenceRecord] = []
         missing: list[EvidenceSource] = []
-        for connector in self.connectors:
-            try:
-                candidates.extend(
-                    await connector.search(request=request, limit=self.per_source_limit)
-                )
-            except SourceUnavailable as error:
+        for connector, (records, error) in zip(self.connectors, outcomes, strict=True):
+            candidates.extend(records)
+            if error is not None:
                 missing.append(connector.source)
                 LOGGER.warning(
                     (

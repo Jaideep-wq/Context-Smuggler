@@ -39,6 +39,12 @@ class Settings(BaseSettings):
     google_cloud_location: str = Field(default="global", alias="GOOGLE_CLOUD_LOCATION")
     google_genai_use_vertexai: bool = Field(default=True, alias="GOOGLE_GENAI_USE_VERTEXAI")
     gemini_model: str = Field(default="gemini-3.5-flash", alias="GEMINI_MODEL")
+    model_timeout_seconds: float = Field(
+        default=90.0,
+        ge=5.0,
+        le=300.0,
+        alias="MODEL_TIMEOUT_SECONDS",
+    )
     google_oauth_client_id: SecretStr | None = Field(default=None, alias="GOOGLE_OAUTH_CLIENT_ID")
     google_oauth_client_secret: SecretStr | None = Field(
         default=None, alias="GOOGLE_OAUTH_CLIENT_SECRET"

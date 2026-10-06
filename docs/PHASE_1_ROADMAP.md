@@ -1,6 +1,6 @@
 # Context Smuggler — Phase 1 Product and Engineering Roadmap
 
-**Status:** Approved implementation roadmap; Milestones 1–3 complete, Milestone 4 in progress
+**Status:** Approved implementation roadmap; Milestones 1–4 complete, Milestone 5 not started
 **Plan date:** 2026-08-15 (Asia/Calcutta)  
 **Hackathon:** [All Things Agentic Hackathon](https://allthingsagentichackathon.devpost.com/)  
 **Recommended track:** **The Taskmaster**  
@@ -158,12 +158,12 @@ Secondary later: founders, account managers, recruiters, consultants, and resear
 1. The user signs in through one explicit read-only Google Workspace consent for Calendar, Gmail, and Drive. A later Calendar-write consent remains separate and includes a clear warning that generated summary text may be visible to attendees or anyone who can view the user’s calendar.
 2. The service periodically reconciles the next 24 hours of Calendar events.
 3. Deterministic policy applies the approved order: system/all-day/`#nobrief` skip; cancelled/declined receive private status briefs; strong routine signals skip; strong meeting/work signals brief; ambiguous events brief conservatively. Attendees are a secondary retrieval/UI signal, not an eligibility requirement.
-4. At due time, the worker collects Calendar signals, attendees, previous instances, direct attachments, Gmail threads, and Drive documents including relevant Meet transcript artifacts under strict budgets.
+4. On first discovery of an eligible event within the next 24 hours, the service immediately queues preparation; the worker collects Calendar signals, attendees, previous instances, direct attachments, Gmail threads, and Drive documents including relevant Meet transcript artifacts under strict budgets.
 5. The agent chooses bounded follow-up searches and synthesizes the typed meeting briefing from normalized evidence.
 6. Deterministic validators check schema, citations, ownership, source IDs, and event freshness.
 7. The service publishes a private detailed page and, for active non-declined events only, inserts or replaces one labeled Context Smuggler block when the event copy is editable; publication failure leaves the page available and marks the result `PARTIALLY_COMPLETE`.
-8. Meeting freshness is checked at T−10. Material changes trigger one refresh; unchanged fingerprints cause no model call.
-9. The user opens the event in Calendar, reads the short disclosure-safe summary, and follows the owner-authenticated link for private citations/details. The detailed page shows classification, eligibility reason, source coverage, and manual refresh.
+8. Context is checked every 30 minutes while the event remains upcoming, on app open when no check ran within five minutes, and once at T−10. Important event edits queue an immediate refresh when detected. Material changes trigger one refresh; unchanged evidence and coverage cause no model call.
+9. The user opens the event in Calendar, reads the short disclosure-safe summary, and follows the owner-authenticated link for private citations/details. Saved briefings render immediately while any freshness check runs in the background. If no briefing exists, an immediate preparation-status page shows progress. The page shows classification, source coverage, last successful check, and manual refresh.
 10. Cancellation and decline trigger a fresh private status briefing, evidence search for a possible reason, and suppression of Calendar publication. Revocation, permission loss, and errors remain explicit partial or reconnect states.
 
 ## 2.7 Functional requirements
@@ -190,7 +190,7 @@ Secondary later: founders, account managers, recruiters, consultants, and resear
 | FR-18 | Optional Notion publication per user. | Stretch |
 | FR-19 | Deterministically classify every discovered item in the approved order; no-attendee and ambiguous events remain candidates, while cancelled and declined events receive private status briefings. | Must |
 | FR-20 | Honor `#nobrief` as an unconditional skip override. | Must |
-| FR-21 | Generate meetings at T−45, publish by T−30, and run the revision-gated freshness check at T−10. | Must |
+| FR-21 | Queue first preparation immediately on eligible discovery within the 24-hour horizon; check context every 30 minutes, on app open with a five-minute minimum gap, and at T−10. Serve saved briefings or preparation status without waiting for provider/model calls; regenerate only for material changes. | Must |
 | FR-22 | Show briefing type, trigger rule, user override, eligibility reason, and skip reason in the private UI. | Must |
 | FR-23 | Reserve `No context found` for attempts in which every enabled source succeeded and produced no useful evidence; otherwise show unavailable or partial coverage. | Must |
 | FR-24 | Add specialized personal schemas, `#brief`, and personal timing/retrieval rules only as a stretch feature after the meeting MVP passes. | Stretch |
@@ -203,7 +203,7 @@ Secondary later: founders, account managers, recruiters, consultants, and resear
 - **Security:** least-privilege scopes, encrypted refresh tokens, private worker endpoints, CSRF protection, output escaping, source-text prompt-injection isolation, and redacted logs.
 - **Reliability:** safe under at-least-once scheduling/task delivery, retries, process restarts, expired tokens, and partial provider outages.
 - **Traceability:** 100% of factual briefing claims have one or more valid evidence IDs; suggestions and inferences are labeled separately.
-- **Latency:** timed-event brief published within 15 minutes of T−45 dispatch; all-day/deadline jobs run within one scheduler interval of their deterministic due time; manual refresh p95 under 180 seconds in the synthetic benchmark.
+- **Latency:** first preparation queued on discovery within one five-minute Calendar interval; normal background generation p95 under 180 seconds in the synthetic benchmark. Cached/private-status page server response p95 under one second, excluding network/browser rendering, with no provider/model calls on the response path. All-day/deadline timing remains stretch work.
 - **Cost:** target ≤$0.08 model cost per normal briefing at current Gemini 3.5 Flash standard pricing, with ≤25k input tokens and ≤2k output tokens across bounded calls. Current published standard prices are $1.50/M input and $9/M output tokens. [Pricing](https://ai.google.dev/gemini-api/docs/pricing)
 - **Maintainability:** adapter interfaces, typed schemas, versioned prompts, pure domain logic, and no provider calls from route handlers.
 - **Accessibility:** keyboard-usable, responsive HTML, semantic headings, readable contrast, and explicit states—not color alone.
@@ -216,7 +216,7 @@ The product succeeds when an eligible meeting moves autonomously from Calendar d
 
 1. One user can complete a single Google Workspace OAuth flow in test mode and connect read-only Calendar, Gmail, and Drive.
 2. A newly created eligible event is discovered and deterministically classified within one scheduler interval; skipped entries record a reason without invoking the model.
-3. An eligible event produces a private briefing by T−30 with all applicable sections; zero attendees is valid and missing evidence is reported explicitly.
+3. An eligible event starts preparation on discovery, even five hours before its start, and produces a private briefing with all applicable sections; zero attendees is valid and missing evidence is reported explicitly. Opening the app/page never waits for retrieval or synthesis; a saved briefing or preparation status is shown immediately.
 4. Every factual claim links to at least one Calendar/Gmail/Drive evidence record that was actually supplied to the model.
 5. The original description changes only inside the labeled Context Smuggler block; pre-existing text and every non-description field remain unchanged.
 6. Exactly one managed summary block exists per eligible editable event instance, and its link requires the authenticated owner.
@@ -238,7 +238,7 @@ The product succeeds when an eligible meeting moves autonomously from Calendar d
 - Server-side Google sign-in/OAuth with test users and one explicit read-only Google Workspace connection.
 - Calendar discovery and eligibility policy.
 - Deterministic event eligibility or skip policy, including no-attendee eligibility, private cancelled/declined handling, `#nobrief`, and visible reasons.
-- Meeting scheduling at T−45, publication by T−30, and revision-gated T−10 freshness.
+- Immediate preparation on eligible discovery in the next 24 hours; 30-minute context checks, app-open checks with a five-minute minimum gap, and one T−10 check; background-only refreshes with instant saved-page access.
 - Calendar, Gmail, and Drive adapters; Calendar history and direct attachments.
 - Evidence normalization, deduplication, deterministic baseline ranking, and bounded Gemini reranking/follow-up search.
 - One ADK agent using Gemini 3.5 Flash on Vertex AI.
@@ -307,9 +307,10 @@ This slice is Milestone 2 and must be demoable before live Google integration. R
 | How the briefing appears from Calendar | A short summary and authenticated private-page link inside a clearly labeled `Context Smuggler Brief` block at the end of the original event description. | This follows the user’s chosen direct Calendar experience. The block or calendar may be shared, so it contains only synthetic/demo-safe or disclosure-safe summary text—not private evidence, citations, relationship history, sensitive logistics, or conclusions. [Shared event properties](https://developers.google.com/workspace/calendar/api/concepts/inviting-attendees-to-events) |
 | Where details live | Firestore structured record rendered by a private FastAPI page. | Best combination of job state, typed citations, versioning, authorization, GCP proof, and UI control. |
 | Classification and eligibility | Deterministic code applies a fixed order before retrieval/model use: system/all-day/`#nobrief` skip; cancelled/declined generate private-only status briefs; strong routines skip; strong meeting/work signals brief; ambiguous entries brief conservatively. Attendee absence appears only as `No attendees listed`. `No context` is decided only after retrieval. | Preserves useful context without labeling every no-attendee item personal or allowing the model to control eligibility. |
-| When generated | Meetings generate at T−45, publish by T−30, and run a revision-gated preflight at T−10; new meetings inside 45 minutes use the bounded last-minute path. | One clear schedule makes the meeting MVP easier to demonstrate and harden. |
-| Manual refresh | Button on detailed page; status appears immediately; request has an idempotency key derived from event version and a short coalescing window. | Useful but secondary to autonomy. The managed Calendar block links to this page. |
-| Update detection | MVP: event fingerprint each tick plus stored source revision checks at T−10. Should-have: Calendar push notification as hint plus incremental sync. | Calendar push messages contain no changed resource body, channels expire, and renewal is manual, so scheduled reconciliation remains the correctness path. [Push notifications](https://developers.google.com/workspace/calendar/api/guides/push) |
+| When generated | Queue first preparation immediately when an eligible event enters the next-24-hours discovery window; do not wait until T−45. Check context every 30 minutes and once at T−10 until the start. | Useful preparation is available early without repeatedly invoking Gemini on unchanged context. |
+| Manual refresh | Button queues a background check immediately, bypassing the passive five-minute gap but joining any equivalent active job. Show progress without hiding the existing briefing; regenerate only if relevant evidence, coverage, event details, or model-recovery state changed. | Useful but secondary to autonomy; no duplicate work or forced unchanged model call. |
+| App/page open | Render the owner-authorized saved briefing immediately; enqueue a background check only if no check ran in the preceding five minutes and none is active. With no saved briefing, show preparation status and enqueue/join initial work. | Opening and reopening must not repeat provider/model latency. |
+| Update detection | Event fingerprint each five-minute tick; bounded source searches every 30 minutes, on eligible app-open checks, and at T−10. Compare newly found candidates and stored source revisions, not just previously cited files. Should-have: Calendar push notification as hint plus incremental sync. | Finds new relevant emails/documents as well as edits, without a mailbox index. Scheduled reconciliation remains the correctness path. [Push notifications](https://developers.google.com/workspace/calendar/api/guides/push) |
 | User not organizer | Generate the private detailed page, but do not promise publication into the organizer’s shared description. If the user’s calendar copy is writable, a managed block may affect only that copy and can later be overwritten by organizer changes; otherwise mark publication `PARTIALLY_COMPLETE` with a clear permission message. | Google documents that organizer-copy shared fields propagate to attendees, while attendee edits to shared fields generally remain on that attendee’s copy and may be lost. The MVP never escalates permissions or creates a fallback event. [Event propagation](https://developers.google.com/workspace/calendar/api/concepts/inviting-attendees-to-events) |
 | Recurring events | One briefing/job per instance keyed by `recurringEventId + originalStartTime`; prior instances are high-value meeting evidence. | A moved instance remains identifiable by `originalStartTime`. [Recurring events](https://developers.google.com/workspace/calendar/api/guides/recurringevents) |
 | Cancelled events | Generate or refresh an owner-private status brief, search connected sources for an evidence-backed reason, and suppress Calendar publication. Never infer a reason without cited evidence. Conditionally remove an older exact owned block only when all ownership/version guards pass. | Preserves useful diagnosis without publishing stale text or deleting user edits. |
@@ -491,7 +492,7 @@ These are modules and ports, not separately deployed microservices in the MVP.
 1. User completes OAuth. Backend stores Google `sub`, granted scopes, and encrypted refresh token.
 2. Scheduler calls `/internal/reconcile` with OIDC every five minutes in UTC.
 3. Reconciler loads active users, refreshes access tokens as needed, lists upcoming expanded event instances, and writes normalized event fingerprints.
-4. Deterministic policy records briefing classification, eligibility/skip reason, override, and trigger rule. Skipped events create no retrieval/model job; eligible events create/upsert a `SCHEDULED` job with deterministic ID and due time.
+4. Deterministic policy records briefing classification, eligibility/skip reason, override, and trigger rule. Skipped events create no retrieval/model job; newly discovered eligible events create/upsert an immediately due `SCHEDULED` job. Subsequent 30-minute, app-open, event-change, and T−10 triggers coalesce into one active job per owner/event instance.
 5. A named Cloud Task calls `/internal/jobs/{job_id}/run` when due.
 6. Worker acquires a Firestore lease and re-reads the current event. It retrieves and normalizes evidence under source-specific budgets.
 7. The single ADK agent can request a limited number of follow-up searches through read-only tool wrappers. Policy validates every request before execution.
@@ -500,7 +501,8 @@ These are modules and ports, not separately deployed microservices in the MVP.
 10. Worker re-fetches/re-fingerprints the event. If it changed, the output is not published; the job becomes `STALE` and a new job is scheduled.
 11. Firestore transaction writes immutable briefing version, citation records, and current pointer.
 12. Publisher re-reads the event, verifies edit permission and expected `etag`, preserves all non-managed description text, then inserts or replaces exactly one labeled block. On conflict it re-reads, recomputes against the new description, and retries only while the job fingerprint is current.
-13. At T−10, the reconciler compares event/source revision fingerprints and enqueues `REFRESHING` only for material changes.
+13. Every 30 minutes and once at T−10, a background check repeats bounded searches and compares event, relevant-evidence, and coverage fingerprints. App/page opens also request this check if five minutes have elapsed since the last attempt. Only material changes enqueue synthesis; unchanged results update the successful-check timestamp without Gemini or Calendar writes.
+14. The web response reads saved owner-scoped state only: show the last valid briefing with an updating/stale indicator, or a preparation-status page if none exists. Never await provider retrieval or model generation in the page request. A failed check preserves the last valid version and shows current coverage/error separately.
 
 ## 6.4 Trust boundaries
 
@@ -993,7 +995,8 @@ No prompt, response, email text, file text, names, or addresses in attempt logs.
 `user_preferences/{user_id}`
 
 ```text
-briefing_lead_minutes=45, publish_lead_minutes=30, meeting_freshness_lead_minutes=10
+prepare_on_discovery=true, context_check_interval_minutes=30
+app_open_check_min_gap_minutes=5, meeting_freshness_lead_minutes=10
 horizon_hours=24, retention_days=30
 include_all_day=false, include_tentative=true, skip_declined=false
 enabled_sources{calendar,gmail,drive,notion}
@@ -1202,7 +1205,10 @@ Cloud Tasks has configurable retries but no Pub/Sub-style native dead-letter top
 
 - Event fingerprint checked every reconciliation tick for the next 24 hours.
 - Stored evidence revision fingerprint covers Calendar `etag/updated`, Gmail thread latest message/internal date/count, and Drive file revision/`modifiedTime`/checksum where available.
-- The T−10 preflight uses cheap metadata calls/searches; no model call if the fingerprint is unchanged.
+- Context checks use bounded searches plus revision metadata every 30 minutes, on eligible app/page opens, and once at T−10. Include new relevant candidates in the fingerprint; no model call or Calendar write when relevant evidence and coverage are unchanged.
+- Store owner/event-scoped `last_check_started_at`, `last_successful_check_at`, `next_context_check_at`, `premeeting_check_completed_for_revision`, and active-job identity. Use the last attempt for the five-minute passive-check gap and the last successful check for freshness display; retries remain governed by the failure policy. App-open requests cannot create a retry storm.
+- Event changes bypass the passive app-open gap; the T−10 trigger is consumed once per relevant event revision and coalesces with any active check. Regenerate for material content/status changes, coverage recovery, or recovery from model fallback. Stop periodic preparation checks at event start.
+- Serve the last valid briefing during refresh, mark known outdated content explicitly, and preserve it on failures. A failed search is unavailable coverage, never proof of no context. Manual refresh joins active work and may bypass the passive gap, but unchanged complete evidence does not force synthesis.
 - Any briefing generated before a materially changed meeting is visibly stale until replacement succeeds.
 - Calendar incremental sync is a should-have optimization: persist `nextSyncToken`; on `410 Gone`, discard provider sync cache and perform a full sync as Google directs. [Calendar sync](https://developers.google.com/workspace/calendar/api/guides/sync)
 
@@ -1417,7 +1423,7 @@ State-changing browser requests require session + CSRF. Internal requests ignore
 ### Unit tests
 
 - Meeting eligibility matrix: attendees/no attendees; `#nobrief`; empty/routine entries; cancelled/declined; birthday/holiday/working-location/out-of-office/focus-time; organizer/non-organizer; private/opaque; all-day; tentative; recurring/moved instances.
-- Meeting T−45/T−30/T−10 and last-minute calculations across timezones and DST.
+- Immediate-on-discovery jobs, 24-hour horizon entry, 30-minute checks, five-minute app-open gaps, T−10 checks, and last-minute calculations across timezones and DST.
 - Fingerprints and idempotency keys stable under irrelevant field ordering and sensitive to material changes.
 - State transition guards, `SKIPPED` behavior, leases, retry classification, and reclassification when override/type changes.
 - Query escaping/budgets, HTML-to-text sanitization, evidence normalization, dedupe, deterministic ranking, confidence caps.
@@ -1512,7 +1518,8 @@ The local fixture suite and the live synthetic Google account use equivalent nar
 | Reconciliation p95 for one active test user/24h horizon | <10s |
 | Normal scheduled generation p50 / p95 | <90s / <180s |
 | Last-minute Calendar-only partial | <30s |
-| Brief available relative to meeting | ≥95% by T−30 when sources/model are healthy |
+| First preparation queued after a new eligible Calendar event | Within one five-minute reconciliation interval, inside the 24-hour horizon |
+| Saved briefing / preparation-status page response p95 | <1s server-side; no provider/model calls on the page response path |
 | Model calls | Normally 2 (relevance/plan + synthesis), max 3 including repair |
 | Model tokens | ≤25k input and ≤2k output per normal brief |
 | Model cost | ≤$0.08 normal brief at current 3.5 Flash standard list price |
@@ -1522,9 +1529,11 @@ Cost assertions record provider-reported token usage and current configured pric
 
 ## 13.6 Full autonomous acceptance test
 
-**Given** a connected synthetic user, an eligible event at T−45, healthy Calendar/Gmail/Drive, and no prior job,  
+**Given** a connected synthetic user, an eligible event five hours before start within the next-24-hours horizon, healthy Calendar/Gmail/Drive, and no prior job,
 **when** only the scheduled reconciliation tick occurs,  
-**then** the system discovers the event, retrieves/ranks evidence, invokes ADK/Gemini, validates citations, publishes one private page and exactly one labeled shared summary block in the editable original event description by T−30, records privacy-safe trace/metrics, and requires no user prompt. The test proves all pre-existing description text and every non-description event field are unchanged. Replaying the tick and task is a no-op. Changing a relevant source before T−10 replaces the existing managed block and creates one new briefing version exactly once.
+**then** the system discovers the event within one five-minute interval, queues preparation immediately, retrieves/ranks evidence, invokes ADK/Gemini, validates citations, publishes one private page and exactly one labeled shared summary block in the editable original event description, records privacy-safe trace/metrics, and requires no user prompt. The test proves all pre-existing description text and every non-description event field are unchanged. Replaying the tick and task is a no-op.
+
+Use a fake clock and controlled slow providers to verify that opening/reopening returns the saved version or preparation status without waiting for source/model work. An app open after five minutes queues one check; reopening within five minutes or while that job is active queues none. A 30-minute check discovers a new relevant email/document, not only edits to cited records; changed evidence produces exactly one new briefing version and one replaced block. Unchanged evidence produces zero additional model calls or Calendar writes. The T−10 check runs once per relevant revision and coalesces with active work. Failure leaves the previous valid version readable with a warning; recovery can replace a partial/fallback version. Periodic checks stop at event start and caches/jobs survive restart with owner isolation.
 
 This is the release gate—not “the model returned text.”
 
@@ -1564,7 +1573,7 @@ Product/workflow:
 - events discovered/eligible/skipped by reason;
 - briefing classifications and user overrides by non-sensitive enum; skipped-event zero-model-call count;
 - jobs scheduled/started/ready/partial/failed/stale/cancelled;
-- briefings ready by T−30;
+- discovery-to-ready latency, saved-page response latency, and age of last successful context check;
 - refreshes by trigger and no-change avoidance rate;
 - description blocks inserted/replaced/duplicate prevented/conflict refused.
 
@@ -1678,8 +1687,8 @@ Capture these during a rehearsal; do not navigate through secrets, OAuth credent
 
 ## Milestone 4 — Connected context retrieval with citations (3 days; target 2026-08-29–30)
 
-**Implementation status:** Local Gmail/Drive implementation and automated evaluation are complete.
-The milestone remains `In progress` until one live synthetic-account Gmail/Drive smoke test passes.
+**Implementation status:** `Done`, with owner acceptance of the current live flow on 2026-10-06.
+All 181 automated tests, formatting, lint, and type checks passed; the live fictional Gemini smoke test passed with six validated citations after ADC restoration. Owner testing provides live-flow acceptance, not a measured per-event quality or timing report. Known first-open latency, summary-validation fallback, and limited generation diagnostics are carried explicitly into Milestone 5; see `docs/phase-4-evaluation.md`.
 Slack and all other collaboration connectors are deferred to a separate optional post-MVP phase.
 Measured local results are recorded in `docs/phase-4-evaluation.md`.
 
@@ -1702,15 +1711,17 @@ Measured local results are recorded in `docs/phase-4-evaluation.md`.
 
 **Objective:** Make the meeting workflow autonomous, durable, refreshable, and safe when updating the existing event description.
 
-**Deliverables:** Firestore repositories and schema versions; deterministic five-minute reconciliation; Cloud Tasks-compatible job semantics with leases, attempts, checkpoints, retries, and idempotency; T−45 generation target, T−30 readiness goal, and T−10 freshness check; material-change fingerprints; stale-output guard; refresh coalescing; managed Calendar description block; explicit summary-sharing consent; permission and `etag` guards; description-only updates with notifications disabled; retention, disconnect, and account deletion paths.
+**Phase 4 carry-forward:** Background execution changes when work runs; it does not fix validation failures by itself. Preserve independently validated private Gemini claims when only the shared summary is invalid, replacing that summary with deterministic disclosure-safe text within the bounded repair policy. Keep rejecting unsupported claims and retain safe full fallback when private content cannot be validated. Add content-free model success/fallback, validation-rule codes, and stage-duration diagnostics so each attempt's outcome can be confirmed without logging prompts, responses, source text, or credentials. Cover combined required-section/summary failures and accepted-versus-fallback outcomes in regression tests before closing this milestone.
+
+**Deliverables:** Firestore repositories and schema versions; deterministic five-minute Calendar reconciliation within the next 24 hours; immediate preparation on eligible discovery; 30-minute bounded context checks, passive app/page-open checks with a five-minute minimum gap, and one T−10 freshness check; instant saved-briefing/preparation-status pages with background progress; Cloud Tasks-compatible job semantics with leases, attempts, checkpoints, retries, and idempotency; material event/evidence/coverage fingerprints including newly discovered sources; stale-output guard; refresh coalescing; managed Calendar description block; explicit summary-sharing consent; permission and `etag` guards; description-only updates with notifications disabled; retention, disconnect, and account deletion paths.
 
 **Components affected:** state machine, reconciler/workflow, Firestore and task adapters, Calendar publisher, scheduling, preferences, audit records, reliability/security/failure tests.
 
 **Dependencies:** Milestones 2–4.
 
-**Acceptance criteria:** A meeting added five hours before its start is found by the next reconciliation and scheduled; duplicate ticks/tasks produce one briefing and one managed block; source or event changes produce one fresh version; existing description text and every non-description field remain unchanged; uneditable/non-organizer events keep the private page and report partial publication; cancellation or decline prevents stale publication; revoked access stops retries safely.
+**Acceptance criteria:** A meeting added five hours before its start is found by the next reconciliation and starts preparation immediately, rather than waiting for T−45. Saved briefings render without provider/model waits; first-time pages show preparation progress. App-open checks respect the five-minute gap; 30-minute checks find new relevant sources; the T−10 check runs once per relevant revision. Unchanged checks make no model call or Calendar write; concurrent triggers join one active job. Failures keep the previous valid version visible with current coverage/error; source/model recovery can refresh partial/fallback versions. Duplicate ticks/tasks produce one briefing and one managed block; source or event changes produce one fresh version; existing description text and every non-description field remain unchanged; uneditable/non-organizer events keep the private page and report partial publication; cancellation or decline prevents stale publication; revoked access stops retries safely; persistent state survives restart and periodic checks stop at event start.
 
-**Tests required:** duplicate delivery and crash/restart matrix; Firestore transaction/lease tests; fake-clock timing and DST tests; source/event change tests; Calendar timeout/readback/conflict/malformed-block tests; retention/deletion and full failure-injection suite.
+**Tests required:** duplicate delivery and crash/restart matrix; Firestore transaction/lease tests; fake-clock immediate discovery, horizon entry, 30-minute cadence, five-minute app-open gap, T−10 coalescing, event-start cutoff, and DST tests; instant cached/status-page tests with blocked providers; new-source discovery and unchanged-evidence zero-model/write assertions; refresh failure/recovery and owner isolation tests; source/event change tests; Calendar timeout/readback/conflict/malformed-block tests; retention/deletion and full failure-injection suite.
 
 **Principal risks:** duplicate or stale writes, concurrent description edits, organizer permissions, summary leakage to attendees, API quotas, and background-job complexity.
 
@@ -1907,7 +1918,7 @@ Risk review cadence: at the end of each milestone, update likelihood/impact, rec
 | D-13 | Deterministic base ranking + bounded Gemini semantic score. | Embeddings/vector database; LLM-only retrieval. | No ACL/index pipeline, predictable budgets, enough candidate volume, explainable behavior. |
 | D-14 | Model never publishes or owns state transitions. | Give agent Calendar/Firestore write tools. | Prevents duplicate writes, leakage, and prompt-injected actions; preserves agentic semantic value. |
 | D-15 | Per-instance recurring briefings. | One series briefing. | Each eligible event instance can have different evidence and moved instances have stable original-start identity. |
-| D-16 | Use meeting timing only: generate at T−45, target readiness by T−30, and recheck freshness at T−10. | General scheduling engine; continuous refresh; separate personal-event timing rules. | Three bounded deterministic meeting rules cover MVP value while controlling cost and complexity. |
+| D-16 | Prepare immediately on eligible discovery within the next 24 hours; check context every 30 minutes, on app/page open with a five-minute minimum gap, and once at T−10. Serve saved versions/status immediately and do all retrieval/synthesis in background jobs. | Initial T−45 generation; regenerate on every open; continuous unbounded polling; separate personal timing rules. | Owner-approved revision on 2026-10-06: useful context earlier and fast repeat access, with unchanged checks avoiding model cost and duplicate work. |
 | D-17 | 30-day default briefing/evidence retention. | Indefinite; immediate deletion. | Useful recent history with a bounded privacy window; user can shorten/delete. |
 | D-18 | Server-rendered UI. | React/Next SPA; only Calendar text. | Smaller surface, easier secure auth, still polished, no duplicate API/frontend work. |
 | D-19 | Terraform for minimal infra with documented gcloud fallback. | Console-only; full production platform IaC. | Reproducibility and architecture discipline without blocking deployment if time is short. |
@@ -1969,7 +1980,7 @@ If access is delayed, mock mode remains fully runnable and work continues on eve
 2. Build and validate the complete synthetic meeting flow: detection, retrieval, ranking, Gemini synthesis, citations, private page, mock Calendar description update, refresh, and failure handling.
 3. Add Google sign-in and replace the synthetic Calendar reader with the real Calendar API while keeping Calendar access read-only.
 4. Add the connector registry, real Gmail and Drive retrieval, Meet transcript documents, cross-source ranking, citation links, minimization, and honest partial-source behavior.
-5. Add durable job state, five-minute autonomous reconciliation, retries, freshness checks, and guarded updates to the original Calendar event description.
+5. Add durable job state and saved-page access; five-minute Calendar reconciliation with immediate preparation; coalesced 30-minute, five-minute-gated app-open, event-change, and T−10 background checks; unchanged-evidence model suppression; retries and guarded updates to the original Calendar event description.
 6. Deploy the same application to Google Cloud, pass the full release gate, then finish verified architecture, README, demo, and submission artifacts.
 
 ## Concise MVP summary
