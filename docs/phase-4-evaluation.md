@@ -2,7 +2,7 @@
 
 **Evaluation date:** 2026-08-29  
 **Dataset:** checked-in fictional `apollo_launch_review` workspace  
-**Live Google validation:** Gmail/Drive synthetic-account smoke test still required
+**Live Google validation:** Owner accepted the current live flow on 2026-10-06; limitations below remain explicit.
 
 ## Result
 
@@ -66,12 +66,28 @@ Phase 4 is covered by:
 - partial-source, owner-isolation, browser-header, HTML-escaping, and privacy-safe audit tests;
 - complete synthetic and live-adapter integration tests using only fictional provider responses.
 
-## Remaining external acceptance check
+## Completion and follow-ups (2026-10-06)
 
-Connect Gmail and Drive from the live app using the synthetic Google test account, open the Apollo
-meeting, and verify that the private briefing contains working permitted citations from both
-sources. Until that smoke test passes, the roadmap keeps Milestone 4 as **In progress** even though
-its local implementation and automated evaluation are complete.
+The owner accepted the current live testing flow and declared Phase 4 complete. This supersedes
+the pending owner-acceptance gate; it does not claim a separately recorded live Apollo retrieval
+benchmark or definitive Gemini success for every tested event.
+
+- Latest full local gate: 181 tests passed, 87% total coverage, formatting/lint/type checks passed.
+- Restored Application Default Credentials were detected; the live fictional Gemini smoke test
+  completed with six validated citations. Its Calendar publication used synthetic adapters,
+  not the real Google Calendar write path.
+- Prepared briefings are reused on reopening and unchanged Calendar rediscovery; source searches
+  run concurrently. No measured live latency distribution is available.
+- One live event attempt logged `ShortSummaryValidationError` after Gemini output parsing and
+  switched to a Calendar-grounded fallback. The specific validation rule was not recorded.
+- The weekly review's matched requests returned successfully with no fallback warning. HTTP
+  success alone is not definitive per-briefing model-success evidence.
+
+Milestone 5 must move retrieval/generation off the page-response path, persist prepared results,
+preserve validated private content when only the shared summary fails, and add privacy-safe
+success/fallback, validation-rule, and stage-duration diagnostics. The bounded repair policy,
+claim grounding, disclosure checks, and owner isolation remain mandatory. These follow-ups are
+not implemented merely by accepting Phase 4.
 
 Slack, linked/shared Notion retrieval, Microsoft Teams, and other collaboration sources are now a
 separate optional post-MVP phase. The preserved Slack prototype is not shown in the MVP UI, is not
