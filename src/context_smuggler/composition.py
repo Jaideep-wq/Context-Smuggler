@@ -2,6 +2,9 @@
 
 import logging
 
+from google.cloud import firestore
+
+from context_smuggler.adapters.briefings_firestore import FirestoreBriefingRepository
 from context_smuggler.adapters.calendar_google import GoogleCalendarAdapter
 from context_smuggler.adapters.google_evidence import (
     GoogleDriveConnector,
@@ -61,6 +64,11 @@ def build_live_runtime(settings: Settings) -> LiveRuntime:
             synthesizer = UnavailableSynthesizer()
     else:
         synthesizer = CalendarOnlySynthesizer()
+    saved_briefings = (
+        FirestoreBriefingRepository(firestore.AsyncClient(project=settings.google_cloud_project))
+        if settings.firestore_briefings_enabled
+        else None
+    )
     return LiveRuntime(
         settings,
         oauth=oauth,
@@ -68,4 +76,5 @@ def build_live_runtime(settings: Settings) -> LiveRuntime:
         gmail_factory=lambda access_token: GoogleGmailConnector(access_token),
         drive_factory=lambda access_token: GoogleDriveConnector(access_token),
         synthesizer=synthesizer,
+        saved_briefings=saved_briefings,
     )

@@ -5,7 +5,6 @@ from __future__ import annotations
 import hashlib
 import re
 from dataclasses import dataclass
-from enum import StrEnum
 
 from context_smuggler.agent.schemas import Claim, MeetingBriefOutput
 from context_smuggler.agent.synthesis import Synthesizer
@@ -18,6 +17,7 @@ from context_smuggler.domain.models import (
     EvidenceSource,
     ResponseStatus,
 )
+from context_smuggler.domain.records import ContextOutcome
 from context_smuggler.services.retrieval import (
     RetrievalDiagnostics,
     RetrievalResult,
@@ -39,12 +39,6 @@ DECLINE_REASON_PATTERNS = (
     re.compile(r"\b(?:because|due to|reason)\b.{0,120}\b(?:declined|decline)\b", re.I),
     re.compile(r"\b(?:unable|cannot|can't) to attend\b.{0,120}\b(?:because|due to)\b", re.I),
 )
-
-
-class ContextOutcome(StrEnum):
-    FOUND = "context_found"
-    PARTIAL = "sources_unavailable"
-    NO_CONTEXT = "no_context_found"
 
 
 @dataclass(frozen=True, slots=True)

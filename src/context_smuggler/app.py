@@ -1,5 +1,7 @@
 """FastAPI application factory."""
 
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from pathlib import Path
 
 from fastapi import FastAPI
@@ -15,6 +17,16 @@ from context_smuggler.web.routes import router
 from context_smuggler.web.security import SecurityHeadersMiddleware
 
 
+@asynccontextmanager
+async def lifespan(application: FastAPI) -> AsyncIterator[None]:
+    try:
+        yield
+    finally:
+        runtime = application.state.runtime
+        if isinstance(runtime, LiveRuntime):
+            await runtime.stop_preparation()
+
+
 def create_app(
     settings: Settings | None = None,
     *,
@@ -27,6 +39,7 @@ def create_app(
         title="Context Smuggler",
         version="0.3.0",
         description="Private, source-backed meeting preparation.",
+        lifespan=lifespan,
     )
     application.state.settings = resolved_settings
     if resolved_settings.mock_mode:

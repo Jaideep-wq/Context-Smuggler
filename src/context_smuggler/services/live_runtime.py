@@ -6,7 +6,7 @@ import asyncio
 import hashlib
 import logging
 from collections.abc import Awaitable, Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from typing import Protocol
 
@@ -45,11 +45,11 @@ from context_smuggler.domain.connectors import (
 from context_smuggler.domain.eligibility import EligibilityDecision, classify_event
 from context_smuggler.domain.models import CalendarEvent, EvidenceRecord, EvidenceSource
 from context_smuggler.domain.ports import CalendarGateway
-from context_smuggler.domain.records import BriefingRecord, PublicationStatus
+from context_smuggler.domain.records import BriefingRecord, ContextOutcome, PublicationStatus
 from context_smuggler.mock_workspace.repository import InMemoryRepository
 from context_smuggler.services.live_briefing import (
     CalendarOnlySynthesizer,
-    ContextOutcome,
+    build_calendar_retrieval,
     build_connected_retrieval,
 )
 from context_smuggler.services.retrieval import Retriever
@@ -92,6 +92,14 @@ CalendarFactory = Callable[[Callable[[], Awaitable[str]]], CalendarGateway]
 EvidenceFactory = Callable[[Callable[[], Awaitable[str]]], EvidenceConnector]
 
 
+class SavedBriefings(Protocol):
+    async def current_briefing(
+        self, owner_id: str, event_instance_key: str
+    ) -> BriefingRecord | None: ...
+
+    async def save_briefing(self, record: BriefingRecord) -> bool: ...
+
+
 class LiveSourceUnavailable(RuntimeError):
     """A connected live source failed transiently without requiring reauthorization."""
 
@@ -107,6 +115,8 @@ class LiveEventView:
     context_outcome: ContextOutcome | None = None
     briefing_is_stale: bool = False
     refresh_missing_sources: tuple[EvidenceSource, ...] = ()
+    preparation_pending: bool = False
+    preparation_failed: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -130,6 +140,7 @@ class LiveRuntime:
         cipher: TokenCipher | None = None,
         synthesizer: Synthesizer | None = None,
         briefing_repository: InMemoryRepository | None = None,
+        saved_briefings: SavedBriefings | None = None,
         now: Callable[[], datetime] | None = None,
     ) -> None:
         if settings.mock_mode:
@@ -144,6 +155,9 @@ class LiveRuntime:
         self.repository = repository or InMemoryIdentityRepository()
         self.synthesizer = synthesizer or CalendarOnlySynthesizer()
         self.briefing_repository = briefing_repository or InMemoryRepository()
+        self._saved_briefings = saved_briefings
+        self._preparing: dict[tuple[str, str], asyncio.Task[None]] = {}
+        self._preparation_failures: set[tuple[str, str]] = set()
         self.cipher = cipher or TokenCipher(
             settings.token_encryption_key.get_secret_value(),
             key_version=settings.token_encryption_key_version,
@@ -248,6 +262,9 @@ class LiveRuntime:
 
     async def disconnect(self, user_id: str) -> None:
         connection = self.repository.connection(user_id)
+        self.repository.disconnect(user_id)
+        self._events_by_owner.pop(user_id, None)
+        await self.stop_preparation(user_id)
         if connection is not None and connection.status is not ConnectionStatus.DISCONNECTED:
             try:
                 refresh_token = self._decrypt_connection(connection)
@@ -255,10 +272,18 @@ class LiveRuntime:
                 refresh_token = None
             if refresh_token is not None:
                 await self.oauth.revoke(refresh_token)
-        self.repository.disconnect(user_id)
-        self._events_by_owner.pop(user_id, None)
         self._access_tokens_by_owner.pop(user_id, None)
         self._access_token_locks.pop(user_id, None)
+
+    async def stop_preparation(self, user_id: str | None = None) -> None:
+        tasks = {key: task for key, task in self._preparing.items() if user_id in (None, key[0])}
+        for key, task in tasks.items():
+            del self._preparing[key]
+            task.cancel()
+        await asyncio.gather(*tasks.values(), return_exceptions=True)
+        self._preparation_failures = {
+            key for key in self._preparation_failures if user_id is not None and key[0] != user_id
+        }
 
     async def discover_events(self, user_id: str) -> tuple[LiveEventView, ...]:
         calendar = self._calendar(user_id)
@@ -275,6 +300,8 @@ class LiveRuntime:
             raise ReauthorizationRequired("Google Calendar must be reconnected") from error
         except (CalendarProviderError, OAuthError) as error:
             raise LiveSourceUnavailable("Google Calendar is temporarily unavailable") from error
+        if self.connection_status(user_id) is not ConnectionStatus.ACTIVE:
+            return ()
         previous_by_instance = {
             candidate.event.instance_key: candidate
             for candidate in self._events_by_owner.get(user_id, {}).values()
@@ -303,7 +330,65 @@ class LiveRuntime:
                     eligibility=classify_event(event),
                 )
         self._events_by_owner[user_id] = owner_events
+        if self._saved_briefings is not None:
+            for view in owner_events.values():
+                if view.briefing is None:
+                    self._queue_preparation(view)
         return tuple(sorted(owner_events.values(), key=lambda candidate: candidate.event.start_at))
+
+    def _queue_preparation(self, view: LiveEventView, *, force: bool = False) -> None:
+        key = (view.owner_id, view.event_ref)
+        if (
+            key in self._preparing
+            or self.connection_status(view.owner_id) is not ConnectionStatus.ACTIVE
+            or not view.eligibility.eligible
+            or view.event.start_at <= self._now()
+        ):
+            return
+        self._preparation_failures.discard(key)
+        task = asyncio.create_task(self._prepare_in_background(view, force=force))
+        self._preparing[key] = task
+        task.add_done_callback(lambda completed: self._preparation_finished(view, completed))
+
+    def _preparation_finished(self, view: LiveEventView, task: asyncio.Task[None]) -> None:
+        key = (view.owner_id, view.event_ref)
+        if self._preparing.get(key) is not task:
+            return
+        del self._preparing[key]
+        if task.cancelled():
+            return
+        current = self._events_by_owner.get(view.owner_id, {}).get(view.event_ref)
+        if (
+            current is not None
+            and (current.briefing is None or current.briefing_is_stale)
+            and not _same_event_revision(current.event, view.event)
+        ):
+            self._queue_preparation(current)
+
+    async def _prepare_in_background(self, view: LiveEventView, *, force: bool) -> None:
+        assert self._saved_briefings is not None
+        user_id, event_ref = view.owner_id, view.event_ref
+        try:
+            saved = await self._saved_briefings.current_briefing(user_id, view.event.instance_key)
+            current = self._events_by_owner.get(user_id, {}).get(event_ref)
+            if current is None or not current.eligibility.eligible:
+                return
+            if saved is not None and current.briefing is None:
+                evidence = build_calendar_retrieval(current.event, ()).result.evidence
+                stale = not _briefing_event_evidence_matches(saved, evidence)
+                current = replace(
+                    current,
+                    briefing=saved,
+                    context_outcome=saved.context_outcome,
+                    briefing_is_stale=stale,
+                )
+                self._events_by_owner[user_id][event_ref] = current
+                if not stale and not force:
+                    return
+            await self._prepare_event(current)
+        except Exception as error:
+            self._preparation_failures.add((user_id, event_ref))
+            LOGGER.warning("briefing_preparation_failed reason=%s", type(error).__name__)
 
     async def event_view(
         self,
@@ -315,8 +400,19 @@ class LiveRuntime:
         view = self._events_by_owner.get(user_id, {}).get(event_ref)
         if view is None or not include_history:
             return view
+        if self._saved_briefings is not None:
+            key = (user_id, event_ref)
+            return replace(
+                view,
+                preparation_pending=key in self._preparing,
+                preparation_failed=key in self._preparation_failures,
+            )
         if view.briefing is not None:
             return view
+        return await self._prepare_event(view)
+
+    async def _prepare_event(self, view: LiveEventView) -> LiveEventView:
+        user_id, event_ref = view.owner_id, view.event_ref
         calendar = self._calendar(user_id)
         try:
             event = await calendar.get_event(view.event.event_id)
@@ -335,7 +431,7 @@ class LiveRuntime:
         context_outcome: ContextOutcome | None = None
         briefing_is_stale = False
         refresh_missing_sources: tuple[EvidenceSource, ...] = ()
-        if eligibility.eligible:
+        if eligibility.eligible and (self._saved_briefings is None or event.start_at > self._now()):
             (
                 briefing,
                 context_outcome,
@@ -345,6 +441,7 @@ class LiveRuntime:
                 user_id,
                 event,
                 history,
+                view=view,
             )
         refreshed_ref = self._event_ref(user_id, event.instance_key)
         refreshed = LiveEventView(
@@ -358,7 +455,12 @@ class LiveRuntime:
             briefing_is_stale=briefing_is_stale,
             refresh_missing_sources=refresh_missing_sources,
         )
-        owner_events = self._events_by_owner[user_id]
+        owner_events = self._events_by_owner.get(user_id, {})
+        latest_view = owner_events.get(event_ref)
+        if self._saved_briefings is not None and (
+            latest_view is None or not _same_event_revision(latest_view.event, view.event)
+        ):
+            return refreshed
         owner_events.pop(event_ref, None)
         owner_events[refreshed_ref] = refreshed
         return refreshed
@@ -367,6 +469,9 @@ class LiveRuntime:
         current = self._events_by_owner.get(user_id, {}).get(event_ref)
         if current is None:
             return None
+        if self._saved_briefings is not None:
+            self._queue_preparation(current, force=True)
+            return current
         calendar = self._calendar(user_id)
         try:
             event = await calendar.get_event(current.event.event_id)
@@ -394,6 +499,8 @@ class LiveRuntime:
         user_id: str,
         event: CalendarEvent,
         history: tuple[CalendarEvent, ...],
+        *,
+        view: LiveEventView,
     ) -> tuple[
         BriefingRecord,
         ContextOutcome,
@@ -403,7 +510,12 @@ class LiveRuntime:
         external = await Retriever(self._context_registry(user_id)).retrieve(event)
         retrieval = build_connected_retrieval(event, history, external)
         owner_event_key = f"{user_id}|{event.instance_key}"
-        current = self.briefing_repository.current_briefing(owner_event_key)
+        storage = self._saved_briefings
+        current = (
+            await storage.current_briefing(user_id, event.instance_key)
+            if storage is not None
+            else self.briefing_repository.current_briefing(owner_event_key)
+        )
         if (
             current is not None
             and current.source_fingerprint == retrieval.result.fingerprint
@@ -417,7 +529,7 @@ class LiveRuntime:
             and _briefing_event_evidence_matches(current, retrieval.result.evidence)
         ):
             return current, ContextOutcome.PARTIAL, True, retrieval.result.missing_sources
-        version = self.briefing_repository.next_version(owner_event_key)
+        version = 1 if current is None else current.version + 1
         job_seed = f"{owner_event_key}|{retrieval.result.fingerprint}|{version}"
         job_id = "live_job_" + hashlib.sha256(job_seed.encode()).hexdigest()[:16]
         model_fallback = False
@@ -466,7 +578,7 @@ class LiveRuntime:
         record = BriefingRecord(
             briefing_id=briefing_id,
             owner_id=user_id,
-            event_instance_key=owner_event_key,
+            event_instance_key=event.instance_key if storage is not None else owner_event_key,
             event_id=event.event_id,
             version=version,
             generated_at=self._now(),
@@ -478,8 +590,25 @@ class LiveRuntime:
             publication_status=PublicationStatus.NOT_ATTEMPTED,
             calendar_description=event.description,
             model_fallback=model_fallback,
+            context_outcome=retrieval.outcome,
         )
-        self.briefing_repository.save_briefing(record)
+        if storage is None:
+            self.briefing_repository.save_briefing(record)
+        else:
+            latest = await self._calendar(user_id).get_event(event.event_id)
+            discovered = self._events_by_owner.get(user_id, {}).get(view.event_ref)
+            if (
+                discovered is None
+                or not _same_event_revision(discovered.event, view.event)
+                or not _same_event_revision(event, latest)
+                or latest.start_at <= self._now()
+            ):
+                raise LiveSourceUnavailable("Event changed during preparation")
+            if not await storage.save_briefing(record):
+                winner = await storage.current_briefing(user_id, event.instance_key)
+                if winner is None or winner.source_fingerprint != record.source_fingerprint:
+                    raise LiveSourceUnavailable("A newer briefing version was saved")
+                record = winner
         return record, retrieval.outcome, False, ()
 
     def connection_status(self, user_id: str) -> ConnectionStatus | None:

@@ -43,8 +43,10 @@ from context_smuggler.domain.models import (
     ResponseStatus,
 )
 from context_smuggler.domain.ports import CalendarGateway
+from context_smuggler.domain.records import BriefingRecord
 from context_smuggler.mock_workspace.scenario import SyntheticWorkspace
-from context_smuggler.services.live_runtime import LiveRuntime
+from context_smuggler.services.live_briefing import CalendarOnlySynthesizer
+from context_smuggler.services.live_runtime import LiveRuntime, SavedBriefings
 from context_smuggler.services.retrieval import RetrievalResult
 
 ENCODED_KEY = "MDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDA="
@@ -279,6 +281,11 @@ class StableCalendar(FakeCalendar):
         return next(event for event in self._events() if event.event_id == event_id)
 
 
+class SingleEventCalendar(StableCalendar):
+    def _events(self) -> tuple[CalendarEvent, ...]:
+        return (self.event,)
+
+
 @dataclass(frozen=True, slots=True)
 class StaticEvidenceConnector:
     source: EvidenceSource
@@ -381,6 +388,7 @@ def build_live_test_app(
     gmail_factory: Callable[[Callable[[], Awaitable[str]]], EvidenceConnector] | None = None,
     drive_factory: Callable[[Callable[[], Awaitable[str]]], EvidenceConnector] | None = None,
     synthesizer: Synthesizer | None = None,
+    saved_briefings: SavedBriefings | None = None,
 ) -> tuple[FastAPI, FakeOAuth]:
     settings = live_settings()
     oauth = FakeOAuth()
@@ -392,6 +400,7 @@ def build_live_test_app(
         gmail_factory=gmail_factory,
         drive_factory=drive_factory,
         synthesizer=synthesizer,
+        saved_briefings=saved_briefings,
         now=lambda: NOW,
     )
     return create_app(settings, live_runtime=runtime), oauth
@@ -442,6 +451,98 @@ def event_ref_from(response: Response) -> str:
     match = re.search(r'href="/app/events/(event_[a-f0-9]+)"', response.text)
     assert match is not None
     return match.group(1)
+
+
+class RecordingBriefingStore:
+    def __init__(self) -> None:
+        self.records: dict[tuple[str, str], BriefingRecord] = {}
+        self.read = asyncio.Event()
+        self.saved = asyncio.Event()
+        self.allow_reads = asyncio.Event()
+        self.allow_reads.set()
+
+    async def current_briefing(
+        self, owner_id: str, event_instance_key: str
+    ) -> BriefingRecord | None:
+        await self.allow_reads.wait()
+        self.read.set()
+        return self.records.get((owner_id, event_instance_key))
+
+    async def save_briefing(self, record: BriefingRecord) -> bool:
+        self.records[(record.owner_id, record.event_instance_key)] = record
+        self.saved.set()
+        return True
+
+
+class BlockingSynthesizer(CalendarOnlySynthesizer):
+    def __init__(self) -> None:
+        self.started = asyncio.Event()
+        self.release = asyncio.Event()
+        self.calls = 0
+
+    async def synthesize(
+        self, *, event: CalendarEvent, retrieval: RetrievalResult, job_id: str
+    ) -> MeetingBriefOutput:
+        self.calls += 1
+        self.started.set()
+        await self.release.wait()
+        return await super().synthesize(event=event, retrieval=retrieval, job_id=job_id)
+
+
+def test_discovery_prepares_briefing_and_event_page_serves_saved_version() -> None:
+    async def exercise() -> None:
+        store = RecordingBriefingStore()
+        synthesizer = BlockingSynthesizer()
+        application, _ = build_live_test_app(
+            SingleEventCalendar, synthesizer=synthesizer, saved_briefings=store
+        )
+        async with AsyncClient(
+            transport=ASGITransport(app=application), base_url="http://test"
+        ) as owner:
+            await connect(owner, code="owner")
+            app_page = await owner.get("/app")
+            await asyncio.wait_for(synthesizer.started.wait(), timeout=2)
+            path = f"/app/events/{event_ref_from(app_page)}"
+            pending = await asyncio.wait_for(owner.get(path), timeout=2)
+            assert "Preparing your briefing" in pending.text
+            await owner.get("/app")
+            assert synthesizer.calls == 1
+
+            synthesizer.release.set()
+            await asyncio.wait_for(store.saved.wait(), timeout=2)
+            ready = await owner.get(path)
+            assert ready.status_code == 200
+            assert "Version 1" in ready.text
+            assert "Why this event matters" in ready.text
+            assert synthesizer.calls == 1
+            store.allow_reads.clear()
+            response = await asyncio.wait_for(
+                owner.post(f"{path}/refresh", data={"csrf_token": csrf_from(ready)}), timeout=2
+            )
+            assert response.status_code == 303
+            updating = await asyncio.wait_for(owner.get(path), timeout=2)
+            assert "Version 1" in updating.text
+            assert "Checking for updates" in updating.text
+            runtime = cast(LiveRuntime, application.state.runtime)
+            await runtime.stop_preparation()
+            store.allow_reads.set()
+
+        store.read.clear()
+        restarted_model = BlockingSynthesizer()
+        restarted, _ = build_live_test_app(
+            SingleEventCalendar, synthesizer=restarted_model, saved_briefings=store
+        )
+        async with AsyncClient(
+            transport=ASGITransport(app=restarted), base_url="http://test"
+        ) as owner:
+            await connect(owner, code="owner")
+            await owner.get("/app")
+            await asyncio.wait_for(store.read.wait(), timeout=2)
+            restored = await asyncio.wait_for(owner.get(path), timeout=2)
+            assert "Version 1" in restored.text
+            assert restarted_model.calls == 0
+
+    asyncio.run(exercise())
 
 
 async def exercise_live_owner_flow() -> tuple[Response, ...]:

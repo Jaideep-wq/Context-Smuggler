@@ -5,14 +5,11 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from datetime import datetime
 from enum import StrEnum
-from typing import TYPE_CHECKING
 
+from context_smuggler.agent.schemas import MeetingBriefOutput
 from context_smuggler.domain.eligibility import EligibilityReason
 from context_smuggler.domain.models import EvidenceRecord, EvidenceSource
 from context_smuggler.domain.state import JobState, require_transition
-
-if TYPE_CHECKING:
-    from context_smuggler.agent.schemas import MeetingBriefOutput
 
 
 class JobTrigger(StrEnum):
@@ -26,6 +23,12 @@ class PublicationStatus(StrEnum):
     PUBLISHED = "published"
     UNCHANGED = "unchanged"
     FAILED = "failed"
+
+
+class ContextOutcome(StrEnum):
+    FOUND = "context_found"
+    PARTIAL = "sources_unavailable"
+    NO_CONTEXT = "no_context_found"
 
 
 @dataclass(slots=True)
@@ -76,6 +79,7 @@ class BriefingRecord:
     publication_status: PublicationStatus
     calendar_description: str
     model_fallback: bool = False
+    context_outcome: ContextOutcome | None = None
 
     @property
     def is_partially_complete(self) -> bool:

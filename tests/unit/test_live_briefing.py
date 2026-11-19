@@ -12,11 +12,11 @@ from context_smuggler.domain.models import (
     EvidenceSource,
     ResponseStatus,
 )
+from context_smuggler.domain.records import ContextOutcome
 from context_smuggler.mock_workspace.scenario import SyntheticWorkspace
 from context_smuggler.services.live_briefing import (
     CalendarOnlySynthesizer,
     CalendarRetrieval,
-    ContextOutcome,
     build_calendar_retrieval,
     build_connected_retrieval,
 )

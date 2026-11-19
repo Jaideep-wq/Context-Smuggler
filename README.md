@@ -15,6 +15,12 @@ Milestone 4 is in progress on the `phase-4` branch. Its local Gmail/Drive implem
 See [ROADMAP.md](ROADMAP.md) for progress and [docs/PHASE_1_ROADMAP.md](docs/PHASE_1_ROADMAP.md) for the complete product and architecture plan.
 Measured Phase 4 retrieval and citation results are in [docs/phase-4-evaluation.md](docs/phase-4-evaluation.md).
 
+### Phase 5 Firestore preview
+
+For the dedicated synthetic Google test account, set `FIRESTORE_BRIEFINGS_ENABLED=true` in live mode and set `GOOGLE_CLOUD_PROJECT` to a test project with a default Firestore database. Use Application Default Credentials with access to that database. Opening the upcoming-events list discovers events and starts preparation in the background. The event page shows the saved briefing or preparation status. Manual refresh checks in the background while the saved briefing stays available.
+
+Preview jobs run in the web process. After a restart, reconnect the synthetic account and rediscover its events to load saved versions. Scheduled discovery, durable job delivery, and automated retention and deletion are still Phase 5 work. Use fictional data in the preview.
+
 ## Local setup
 
 Requirements:

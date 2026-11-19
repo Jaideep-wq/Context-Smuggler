@@ -36,6 +36,7 @@ class Settings(BaseSettings):
     briefing_lead_minutes: int = Field(default=45, ge=5, le=24 * 60, alias="BRIEFING_LEAD_MINUTES")
     freshness_lead_minutes: int = Field(default=10, ge=1, le=60, alias="FRESHNESS_LEAD_MINUTES")
     google_cloud_project: str | None = Field(default=None, alias="GOOGLE_CLOUD_PROJECT")
+    firestore_briefings_enabled: bool = Field(default=False, alias="FIRESTORE_BRIEFINGS_ENABLED")
     google_cloud_location: str = Field(default="global", alias="GOOGLE_CLOUD_LOCATION")
     google_genai_use_vertexai: bool = Field(default=True, alias="GOOGLE_GENAI_USE_VERTEXAI")
     gemini_model: str = Field(default="gemini-3.5-flash", alias="GEMINI_MODEL")
@@ -70,6 +71,8 @@ class Settings(BaseSettings):
             raise ValueError("GOOGLE_CLOUD_PROJECT is required when MODEL_MODE=adk")
         if self.model_mode == "adk" and not self.google_genai_use_vertexai:
             raise ValueError("MODEL_MODE=adk requires GOOGLE_GENAI_USE_VERTEXAI=true")
+        if self.firestore_briefings_enabled and (self.mock_mode or not self.google_cloud_project):
+            raise ValueError("Firestore briefings require live mode and GOOGLE_CLOUD_PROJECT")
         if not self.mock_mode:
             missing = [
                 name

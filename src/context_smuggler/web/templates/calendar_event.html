@@ -29,7 +29,7 @@
   <div>
     <p class="eyebrow">Owner-private event briefing{% if view.briefing %} · Version {{ view.briefing.version }}{% endif %}</p>
     <h1>{{ view.event.title or "Untitled Calendar event" }}</h1>
-    <p class="hero-copy">Generated only from evidence visible to the signed-in Google account. Calendar remains read-only in Phase 3.</p>
+    <p class="hero-copy">Generated from evidence visible to the signed-in Google account. Calendar remains read-only.</p>
   </div>
   <div class="status-stack">
     {% if not view.eligibility.eligible %}
@@ -37,11 +37,11 @@
     <span>{{ view.eligibility.reason.value|replace("_", " ") }}</span>
     {% elif view.eligibility.reason.value == "cancelled" %}
     <span class="badge badge-partial">Cancelled event</span>
-    <span>Briefing generated; Calendar publication disabled</span>
+    <span>Private briefing only</span>
     {% elif view.eligibility.reason.value == "declined" %}
     <span class="badge badge-partial">Declined event</span>
-    <span>Briefing generated; Calendar publication disabled</span>
-    {% else %}
+    <span>Private briefing only</span>
+    {% elif view.briefing %}
     <span class="badge badge-ready">Briefing ready</span>
     <span>Calendar-backed preparation</span>
     {% endif %}
@@ -50,8 +50,15 @@
 </section>
 
 {% if view.briefing %}
-  {% if view.briefing_is_stale %}
+  {% if view.preparation_pending %}
+  <aside class="notice" role="status">Checking for updates. You can keep reading the saved briefing.</aside>
+  {% elif view.preparation_failed %}
+  <aside class="notice warning" role="status">The latest update could not finish. The saved briefing is still available.</aside>
+  {% endif %}
+  {% if view.briefing_is_stale and view.refresh_missing_sources %}
   <aside class="notice warning"><strong>Showing the last complete briefing.</strong> The latest refresh could not search {{ view.refresh_missing_sources|map(attribute="value")|join(", ")|title }}, so this briefing may be out of date.</aside>
+  {% elif view.briefing_is_stale %}
+  <aside class="notice warning">This saved briefing predates a Calendar event change.</aside>
   {% elif view.briefing.missing_sources %}
   <aside class="notice warning"><strong>Some sources are unavailable or not connected.</strong> {{ view.briefing.missing_sources|map(attribute="value")|join(", ")|title }} were not searched, so this is not labeled “no context.”</aside>
   {% endif %}
@@ -88,7 +95,7 @@
         <p class="eyebrow">Generated summary draft</p>
         <h2>Calendar-safe summary</h2>
         <p>{{ view.briefing.output.short_summary }}</p>
-        <p class="fine-print">This is generated content. It is not written to Google Calendar while Phase 3 uses read-only access.</p>
+        <p class="fine-print">Draft for the Calendar event description.</p>
       </section>
       <section class="card">
         <h2>Event details</h2>
@@ -116,10 +123,25 @@
       </section>
     </aside>
   </div>
-{% else %}
+{% elif not view.eligibility.eligible %}
 <section class="card">
   <h2>No briefing generated</h2>
   <p>This event matched the deterministic skip rule: {{ view.eligibility.reason.value|replace("_", " ") }}.</p>
+</section>
+{% else %}
+<section class="card" role="status">
+  {% if view.preparation_pending %}
+  <h2>Preparing your briefing</h2>
+  <p>Reload this page to see whether it’s ready.</p>
+  {% elif view.preparation_failed %}
+  <h2>Briefing preparation failed</h2>
+  <form method="post" action="/app/events/{{ view.event_ref }}/refresh">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <button class="button primary" type="submit">Retry preparation</button>
+  </form>
+  {% else %}
+  <h2>No saved briefing is available</h2>
+  {% endif %}
 </section>
 {% endif %}
 {% endblock %}
