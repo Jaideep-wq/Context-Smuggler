@@ -37,6 +37,14 @@ class Settings(BaseSettings):
     freshness_lead_minutes: int = Field(default=10, ge=1, le=60, alias="FRESHNESS_LEAD_MINUTES")
     google_cloud_project: str | None = Field(default=None, alias="GOOGLE_CLOUD_PROJECT")
     firestore_briefings_enabled: bool = Field(default=False, alias="FIRESTORE_BRIEFINGS_ENABLED")
+    scheduler_service_account_email: str | None = Field(
+        default=None,
+        pattern=r"^[^@\s]+@[^@\s]+\.gserviceaccount\.com$",
+        alias="SCHEDULER_SERVICE_ACCOUNT_EMAIL",
+    )
+    scheduler_oidc_audience: str | None = Field(
+        default=None, min_length=1, alias="SCHEDULER_OIDC_AUDIENCE"
+    )
     google_cloud_location: str = Field(default="global", alias="GOOGLE_CLOUD_LOCATION")
     google_genai_use_vertexai: bool = Field(default=True, alias="GOOGLE_GENAI_USE_VERTEXAI")
     gemini_model: str = Field(default="gemini-3.5-flash", alias="GEMINI_MODEL")
@@ -73,6 +81,10 @@ class Settings(BaseSettings):
             raise ValueError("MODEL_MODE=adk requires GOOGLE_GENAI_USE_VERTEXAI=true")
         if self.firestore_briefings_enabled and (self.mock_mode or not self.google_cloud_project):
             raise ValueError("Firestore briefings require live mode and GOOGLE_CLOUD_PROJECT")
+        if (self.scheduler_service_account_email is None) != (self.scheduler_oidc_audience is None):
+            raise ValueError("Set both scheduler identity settings together")
+        if self.scheduler_service_account_email and not self.firestore_briefings_enabled:
+            raise ValueError("Scheduled discovery requires FIRESTORE_BRIEFINGS_ENABLED=true")
         if not self.mock_mode:
             missing = [
                 name

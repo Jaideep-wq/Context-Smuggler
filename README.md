@@ -19,7 +19,7 @@ Measured Phase 4 retrieval and citation results are in [docs/phase-4-evaluation.
 
 For the dedicated synthetic Google test account, set `FIRESTORE_BRIEFINGS_ENABLED=true` in live mode and set `GOOGLE_CLOUD_PROJECT` to a test project with a default Firestore database. Use Application Default Credentials with access to that database. Opening the upcoming-events list discovers events and starts preparation in the background. The event page shows the saved briefing or preparation status. Manual refresh checks in the background while the saved briefing stays available.
 
-Preview jobs run in the web process. After a restart, reconnect the synthetic account and rediscover its events to load saved versions. Scheduled discovery, durable job delivery, and automated retention and deletion are still Phase 5 work. Use fictional data in the preview.
+Preview jobs run in the web process. After a restart, reconnect the synthetic account and rediscover its events to load saved versions. The [Cloud Scheduler preview](docs/scheduler-setup.md) can trigger discovery while the browser is closed. Durable job delivery and automated retention and deletion are still Phase 5 work. Use fictional data in the preview.
 
 ## Local setup
 

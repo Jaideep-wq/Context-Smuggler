@@ -14,6 +14,7 @@ from context_smuggler.services.live_runtime import LiveRuntime
 from context_smuggler.services.runtime import DemoRuntime
 from context_smuggler.web.live_routes import router as live_router
 from context_smuggler.web.routes import router
+from context_smuggler.web.scheduler_routes import router as scheduler_router
 from context_smuggler.web.security import SecurityHeadersMiddleware
 
 
@@ -68,6 +69,7 @@ def create_app(
     )
     application.include_router(router)
     application.include_router(live_router)
+    application.include_router(scheduler_router)
     return application
 
 

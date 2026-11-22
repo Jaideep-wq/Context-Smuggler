@@ -105,6 +105,13 @@ class LiveSourceUnavailable(RuntimeError):
 
 
 @dataclass(frozen=True, slots=True)
+class ReconciliationResult:
+    scanned: int
+    reconnect_required: int
+    unavailable: int
+
+
+@dataclass(frozen=True, slots=True)
 class LiveEventView:
     event_ref: str
     owner_id: str
@@ -156,6 +163,7 @@ class LiveRuntime:
         self.synthesizer = synthesizer or CalendarOnlySynthesizer()
         self.briefing_repository = briefing_repository or InMemoryRepository()
         self._saved_briefings = saved_briefings
+        self._reconciliation_lock = asyncio.Lock()
         self._preparing: dict[tuple[str, str], asyncio.Task[None]] = {}
         self._preparation_failures: set[tuple[str, str]] = set()
         self.cipher = cipher or TokenCipher(
@@ -284,6 +292,25 @@ class LiveRuntime:
         self._preparation_failures = {
             key for key in self._preparation_failures if user_id is not None and key[0] != user_id
         }
+
+    async def reconcile_calendars(self) -> ReconciliationResult | None:
+        """Run one discovery tick for active connections on this instance."""
+        if self._reconciliation_lock.locked():
+            return None
+        async with self._reconciliation_lock:
+            scanned = reconnect_required = unavailable = 0
+            for user_id in self.repository.active_user_ids():
+                if self.connection_status(user_id) is not ConnectionStatus.ACTIVE:
+                    continue
+                try:
+                    await self.discover_events(user_id)
+                except ReauthorizationRequired:
+                    reconnect_required += 1
+                except LiveSourceUnavailable:
+                    unavailable += 1
+                else:
+                    scanned += 1
+            return ReconciliationResult(scanned, reconnect_required, unavailable)
 
     async def discover_events(self, user_id: str) -> tuple[LiveEventView, ...]:
         calendar = self._calendar(user_id)

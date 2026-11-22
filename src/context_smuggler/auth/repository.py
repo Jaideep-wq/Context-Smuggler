@@ -55,6 +55,13 @@ class InMemoryIdentityRepository:
     def connection(self, user_id: str) -> OAuthConnection | None:
         return self._connections_by_user.get(user_id)
 
+    def active_user_ids(self) -> tuple[str, ...]:
+        return tuple(
+            user_id
+            for user_id, connection in self._connections_by_user.items()
+            if connection.status is ConnectionStatus.ACTIVE
+        )
+
     def save_external_connection(self, connection: ExternalOAuthConnection) -> None:
         if connection.user_id not in self._users_by_id:
             raise ValueError("External connection owner does not exist")

@@ -6,6 +6,7 @@ from datetime import UTC, datetime, timedelta
 from typing import cast
 from urllib.parse import parse_qs, urlparse
 
+import pytest
 from fastapi import FastAPI
 from httpx import ASGITransport, AsyncClient, Response
 
@@ -389,8 +390,9 @@ def build_live_test_app(
     drive_factory: Callable[[Callable[[], Awaitable[str]]], EvidenceConnector] | None = None,
     synthesizer: Synthesizer | None = None,
     saved_briefings: SavedBriefings | None = None,
+    settings: Settings | None = None,
 ) -> tuple[FastAPI, FakeOAuth]:
-    settings = live_settings()
+    settings = settings or live_settings()
     oauth = FakeOAuth()
     event = live_event()
     runtime = LiveRuntime(
@@ -541,6 +543,69 @@ def test_discovery_prepares_briefing_and_event_page_serves_saved_version() -> No
             restored = await asyncio.wait_for(owner.get(path), timeout=2)
             assert "Version 1" in restored.text
             assert restarted_model.calls == 0
+
+    asyncio.run(exercise())
+
+
+def test_scheduler_starts_preparation_without_opening_app(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    scheduler_email = "reconciler@test-project.iam.gserviceaccount.com"
+    audience = "https://scheduler-preview.example/internal/reconcile"
+
+    def verify(token: str, request: object, expected_audience: str) -> dict[str, object]:
+        assert expected_audience == audience
+        if token == "invalid":
+            raise ValueError("Invalid token")
+        email = scheduler_email if token == "scheduler" else "another@example.com"
+        return {"email": email, "email_verified": True}
+
+    monkeypatch.setattr(
+        "context_smuggler.web.scheduler_routes.id_token.verify_oauth2_token", verify
+    )
+
+    async def exercise() -> None:
+        settings = Settings.model_validate(
+            {
+                **live_settings().model_dump(),
+                "google_cloud_project": "test-project",
+                "firestore_briefings_enabled": True,
+                "scheduler_service_account_email": scheduler_email,
+                "scheduler_oidc_audience": audience,
+            }
+        )
+        store = RecordingBriefingStore()
+        synthesizer = BlockingSynthesizer()
+        application, _ = build_live_test_app(
+            SingleEventCalendar, settings=settings, saved_briefings=store, synthesizer=synthesizer
+        )
+        transport = ASGITransport(app=application)
+        path = "/internal/reconcile"
+        async with (
+            AsyncClient(transport=transport, base_url="http://test") as owner,
+            AsyncClient(transport=transport, base_url="http://test") as scheduler,
+        ):
+            await connect(owner, code="owner")
+            assert (await owner.post(path)).status_code == 401
+            assert (
+                await scheduler.post(path, headers={"Authorization": "Bearer invalid"})
+            ).status_code == 401
+            assert (
+                await scheduler.post(path, headers={"Authorization": "Bearer wrong-principal"})
+            ).status_code == 403
+            assert synthesizer.calls == 0
+
+            headers = {"Authorization": "Bearer scheduler"}
+            response = await scheduler.post(path, headers=headers)
+            assert response.status_code == 200
+            assert response.json() == {"scanned": 1, "reconnect_required": 0, "unavailable": 0}
+            await asyncio.wait_for(synthesizer.started.wait(), timeout=2)
+            assert (await scheduler.post(path, headers=headers)).status_code == 200
+            synthesizer.release.set()
+            await asyncio.wait_for(store.saved.wait(), timeout=2)
+            assert (await scheduler.post(path, headers=headers)).status_code == 200
+            assert len(store.records) == 1
+            assert synthesizer.calls == 1
 
     asyncio.run(exercise())
 
